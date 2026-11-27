@@ -16,6 +16,7 @@
 | 分辨率选择器·最短边 | `ResolutionSelectorShortSide` | 按「画布比例 + 最短边像素」计算宽高，比百万像素更直观（如竖屏短视频直接填 768/1080） |
 | 加载图像 (None占位) | `EasyLoadImage` | 增强版 Load Image：可选 `[None]` 占位，输出 None 而不报错，方便草稿工作流 |
 | 批量图像 (跳过None) | `EasyBatchImages` | 增强版 Batch Images：端口动态扩展，None/空输入自动跳过（内置节点会直接报错） |
+| 加载音频 (None占位) | `EasyLoadAudio` | 增强版 Load Audio：基于内置 LoadAudio，可选 `[None]` 占位，输出 None 而不报错 |
 
 ## 核心功能
 
@@ -140,6 +141,7 @@ comfyui-easy-ui/
 ├── timbre_map.py             # 声学指标 → 音色描述文本
 ├── resolution_node.py        # ResolutionSelectorShortSide
 ├── image_node.py             # EasyLoadImage / EasyBatchImages
+├── audio_node.py             # EasyLoadAudio
 ├── api_routes.py             # /easyui/* HTTP 路由
 ├── locales/                  # zh / en 多语言
 ├── workflows/                # 示例工作流（MiniMax H3 多角色音色参考）

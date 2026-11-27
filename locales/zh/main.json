@@ -56,6 +56,16 @@
         "0": { "name": "图像", "tooltip": "合并后的图片批次" }
       }
     },
+    "EasyLoadAudio": {
+      "display_name": "加载音频 (None占位)",
+      "description": "增强版 Load Audio：基于内置 LoadAudio 修改，支持选择 None 作为占位，输出为 None 而不报错",
+      "inputs": {
+        "audio": { "name": "音频", "tooltip": "从 input 目录选择音频（含带音轨的视频），或上传；选 [None] 不使用音频 时输出 None（占位）" }
+      },
+      "outputs": {
+        "0": { "name": "音频", "tooltip": "AUDIO 字典（waveform + sample_rate）；选择 None 时输出 None" }
+      }
+    },
     "LoadVideoRange": {
       "display_name": "加载视频 (界面选区)",
       "description": "在节点界面上选择视频区间（秒/帧可切换，支持画面裁剪与缩放），输出「选择的视频段」与「整个视频段」的画面和音频",

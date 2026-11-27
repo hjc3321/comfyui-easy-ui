@@ -16,6 +16,7 @@ All UI and interactions integrate natively into ComfyUI: multilingual (EN/中文
 | Resolution Selector · Short Side | `ResolutionSelectorShortSide` | Computes width/height from "aspect ratio + short-side pixels" — more intuitive than megapixels (e.g. just enter 768/1080 for vertical short videos) |
 | Load Image (None placeholder) | `EasyLoadImage` | Enhanced Load Image: optional `[None]` placeholder outputs None without errors — handy for draft workflows |
 | Batch Images (skip None) | `EasyBatchImages` | Enhanced Batch Images: dynamically extendable ports; None/empty inputs are skipped automatically (the built-in node errors out) |
+| Load Audio (None placeholder) | `EasyLoadAudio` | Enhanced Load Audio based on the built-in LoadAudio: optional `[None]` placeholder outputs None without errors |
 
 ## Key Features
 
@@ -140,6 +141,7 @@ comfyui-easy-ui/
 ├── timbre_map.py             # acoustic metrics -> timbre description text
 ├── resolution_node.py        # ResolutionSelectorShortSide
 ├── image_node.py             # EasyLoadImage / EasyBatchImages
+├── audio_node.py             # EasyLoadAudio
 ├── api_routes.py             # /easyui/* HTTP routes
 ├── locales/                  # zh / en localization
 ├── workflows/                # example workflows (MiniMax H3 multi-role voice reference)

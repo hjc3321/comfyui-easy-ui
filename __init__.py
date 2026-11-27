@@ -8,6 +8,12 @@
                                 输出「所选视频段」+「整个视频段」的画面和音频
 6. LoadAudioRange               Load Audio UI：界面选区，
                                 输出「所选音频段」+「整个音频段」
+7. EasyLoadAudio                Load Audio（基于内置节点修改，支持 None 占位，
+                                选中时输出 None）
+8. H3 媒体桥 · 视频走路径        FeiHou Easy H3 媒体桥的路径版：video_N 可接文件名，
+                                长视频按分镜窗口解码，不必整片加载
+9. LoadVideoPath                浏览 / 上传视频，只输出文件名（不解码）；通用节点，
+                                任何接受路径字符串的下游都能接（如 8）
 
 5/6 的节点界面移植自 WhatDreamsCost-ComfyUI 的 LoadVideoUI /
 LoadAudioUI（Time/Frames 切换、Crop 裁剪框、时间轴、上传与拖拽），
@@ -79,13 +85,27 @@ from image_node import (  # noqa: E402
     NODE_CLASS_MAPPINGS as _IMG_CLASSES,
     NODE_DISPLAY_NAME_MAPPINGS as _IMG_NAMES,
 )
+from audio_node import (  # noqa: E402
+    NODE_CLASS_MAPPINGS as _AUD_CLASSES,
+    NODE_DISPLAY_NAME_MAPPINGS as _AUD_NAMES,
+)
 from video_audio_ui_node import (  # noqa: E402
     NODE_CLASS_MAPPINGS as _AV_CLASSES,
     NODE_DISPLAY_NAME_MAPPINGS as _AV_NAMES,
 )
+from feihou_h3_path_bridge import (  # noqa: E402
+    NODE_CLASS_MAPPINGS as _H3_CLASSES,
+    NODE_DISPLAY_NAME_MAPPINGS as _H3_NAMES,
+)
+from load_video_path import (  # noqa: E402
+    NODE_CLASS_MAPPINGS as _VP_CLASSES,
+    NODE_DISPLAY_NAME_MAPPINGS as _VP_NAMES,
+)
 
-NODE_CLASS_MAPPINGS = {**_VOICE_CLASSES, **_RES_CLASSES, **_IMG_CLASSES, **_AV_CLASSES}
-NODE_DISPLAY_NAME_MAPPINGS = {**_VOICE_NAMES, **_RES_NAMES, **_IMG_NAMES, **_AV_NAMES}
+NODE_CLASS_MAPPINGS = {**_VOICE_CLASSES, **_RES_CLASSES, **_IMG_CLASSES, **_AUD_CLASSES, **_AV_CLASSES,
+                       **_H3_CLASSES, **_VP_CLASSES}
+NODE_DISPLAY_NAME_MAPPINGS = {**_VOICE_NAMES, **_RES_NAMES, **_IMG_NAMES, **_AUD_NAMES, **_AV_NAMES,
+                              **_H3_NAMES, **_VP_NAMES}
 
 WEB_DIRECTORY = "./web/js"
 

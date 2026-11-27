@@ -56,6 +56,16 @@
         "0": { "name": "image", "tooltip": "Merged image batch" }
       }
     },
+    "EasyLoadAudio": {
+      "display_name": "Load Audio (None placeholder)",
+      "description": "Enhanced Load Audio (based on the built-in LoadAudio): supports selecting None as a placeholder and outputs None instead of raising an error.",
+      "inputs": {
+        "audio": { "name": "audio", "tooltip": "Pick audio (or a video with an audio track) from the input folder, or upload; selecting [None] outputs None (placeholder)" }
+      },
+      "outputs": {
+        "0": { "name": "audio", "tooltip": "AUDIO dict (waveform + sample_rate); None when placeholder is selected" }
+      }
+    },
     "LoadVideoRange": {
       "display_name": "Load Video (range)",
       "description": "Pick a video range on the node UI (seconds or frames, with interactive crop and resize). Outputs both the selected segment and the full segment (images + audio).",
