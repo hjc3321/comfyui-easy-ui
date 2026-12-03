@@ -1,5 +1,24 @@
 {
   "nodeDefs": {
+    "VSRDecodeChunked": {
+      "display_name": "VSR Decode (Chunked)",
+      "description": "Memory-friendly VSRDecode: decodes keyframe window by keyframe window and encodes each window to disk right away, so peak memory depends on one window (~16 frames) instead of the whole video. Output matches the built-in VSRDecode. The file is already written, no SaveVideo needed.",
+      "inputs": {
+        "vae": { "name": "vae" },
+        "samples": { "name": "samples", "tooltip": "From KSampler, the 1-step RelayVSR sampling result" },
+        "images": { "name": "images", "tooltip": "The same low-quality video fed to RelayVSR Conditioning" },
+        "detail": { "name": "detail", "tooltip": "How much of the detail the decoder adds is kept, 1 is the full output" },
+        "fps": { "name": "fps", "tooltip": "Output frame rate, keep it equal to the source" },
+        "format": { "name": "format", "tooltip": "auto: ProRes uses mov, AV1 uses webm, everything else mp4" },
+        "codec": { "name": "codec" },
+        "bit_depth": { "name": "bit depth", "tooltip": "auto: 8-bit for sRGB, 10-bit for HDR" },
+        "color_space": { "name": "color space", "tooltip": "Colorspace of the input images: HDR = BT.2020/HLG, HDR PQ = BT.2020/PQ. Sets metadata and bit depth only, no tone mapping" },
+        "chroma_subsampling": { "name": "chroma subsampling", "tooltip": "AV1 falls back to 4:2:0 when 4:2:2 or 4:4:4 is requested" },
+        "crf": { "name": "crf", "tooltip": "Quality: x264 range 0-51, AV1 range 0-63, lower is sharper. Ignored by ProRes" },
+        "filename_prefix": { "name": "filename prefix" },
+        "audio": { "name": "audio", "tooltip": "Optional: connect GetVideoComponents audio to mux it into the output" }
+      }
+    },
     "VoiceRefDescription": {
       "display_name": "Voice Reference Description",
       "description": "Analyze timbre features of multiple reference audios and merge them with their usage notes into prompt text (unconnected audio is skipped; too-short audio raises an error; audio over 15s triggers a UI warning).",

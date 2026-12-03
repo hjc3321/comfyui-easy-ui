@@ -14,6 +14,8 @@
                                 长视频按分镜窗口解码，不必整片加载
 9. LoadVideoPath                浏览 / 上传视频，只输出文件名（不解码）；通用节点，
                                 任何接受路径字符串的下游都能接（如 8）
+10. VSRDecodeChunked            VSR Decode（分段）：RelayVSR 解码器的内存友好版，
+                                按关键帧对逐窗解码并立刻编码落盘，内存与视频总长无关
 
 5/6 的节点界面移植自 WhatDreamsCost-ComfyUI 的 LoadVideoUI /
 LoadAudioUI（Time/Frames 切换、Crop 裁剪框、时间轴、上传与拖拽），
@@ -101,11 +103,15 @@ from load_video_path import (  # noqa: E402
     NODE_CLASS_MAPPINGS as _VP_CLASSES,
     NODE_DISPLAY_NAME_MAPPINGS as _VP_NAMES,
 )
+from vsr_decode_chunked import (  # noqa: E402
+    NODE_CLASS_MAPPINGS as _VSR_CLASSES,
+    NODE_DISPLAY_NAME_MAPPINGS as _VSR_NAMES,
+)
 
 NODE_CLASS_MAPPINGS = {**_VOICE_CLASSES, **_RES_CLASSES, **_IMG_CLASSES, **_AUD_CLASSES, **_AV_CLASSES,
-                       **_H3_CLASSES, **_VP_CLASSES}
+                       **_H3_CLASSES, **_VP_CLASSES, **_VSR_CLASSES}
 NODE_DISPLAY_NAME_MAPPINGS = {**_VOICE_NAMES, **_RES_NAMES, **_IMG_NAMES, **_AUD_NAMES, **_AV_NAMES,
-                              **_H3_NAMES, **_VP_NAMES}
+                              **_H3_NAMES, **_VP_NAMES, **_VSR_NAMES}
 
 WEB_DIRECTORY = "./web/js"
 

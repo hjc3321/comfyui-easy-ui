@@ -1,5 +1,24 @@
 {
   "nodeDefs": {
+    "VSRDecodeChunked": {
+      "display_name": "VSR 解码（分段）",
+      "description": "VSRDecode 的内存友好版：按关键帧对逐窗解码，每窗解完立刻编码落盘，峰值内存只跟一个窗口（约 16 帧）有关，与视频总长无关。结果与内置 VSRDecode 一致；文件已写好，无需再接 SaveVideo。",
+      "inputs": {
+        "vae": { "name": "vae" },
+        "samples": { "name": "samples", "tooltip": "来自 KSampler，RelayVSR 的 1 步采样结果" },
+        "images": { "name": "images", "tooltip": "与 RelayVSR Conditioning 给的是同一段低清视频" },
+        "detail": { "name": "细节", "tooltip": "解码器补充的细节比例，1 为全量" },
+        "fps": { "name": "帧率", "tooltip": "成片帧率，与源视频保持一致" },
+        "format": { "name": "容器", "tooltip": "auto：ProRes 用 mov，AV1 用 webm，其余 mp4" },
+        "codec": { "name": "编码" },
+        "bit_depth": { "name": "位深", "tooltip": "auto：sRGB 用 8bit，HDR 用 10bit" },
+        "color_space": { "name": "色彩空间", "tooltip": "描述输入图像的色彩空间：HDR=BT.2020/HLG，HDR PQ=BT.2020/PQ。只设元数据与位深，不做色调映射" },
+        "chroma_subsampling": { "name": "色度采样", "tooltip": "AV1 不支持 422/444 时自动退到 420" },
+        "crf": { "name": "crf", "tooltip": "质量：x264 范围 0-51，AV1 范围 0-63，越小越清晰。ProRes 忽略此值" },
+        "filename_prefix": { "name": "文件名前缀" },
+        "audio": { "name": "音频", "tooltip": "可选：接 GetVideoComponents 的 audio，合流后音画同步" }
+      }
+    },
     "VoiceRefDescription": {
       "display_name": "音色参考描述",
       "description": "分析多路参考音频的音色特征，与各自的用途说明拼接为提示词文本（未接入的音频自动跳过；过短报错；超 15s 界面告警）",
