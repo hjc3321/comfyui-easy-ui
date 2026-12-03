@@ -17,6 +17,7 @@
 | 加载图像 (None占位) | `EasyLoadImage` | 增强版 Load Image：可选 `[None]` 占位，输出 None 而不报错，方便草稿工作流 |
 | 批量图像 (跳过None) | `EasyBatchImages` | 增强版 Batch Images：端口动态扩展，None/空输入自动跳过（内置节点会直接报错） |
 | 加载音频 (None占位) | `EasyLoadAudio` | 增强版 Load Audio：基于内置 LoadAudio，可选 `[None]` 占位，输出 None 而不报错 |
+| VSR 解码（分段） | `VSRDecodeChunked` | RelayVSR 解码器的内存友好版：按关键帧对逐窗解码并立刻编码落盘，峰值内存只跟一个窗口（约 16 帧）有关，长视频不再 OOM |
 
 ## 核心功能
 
@@ -96,6 +97,20 @@ and use those descriptions in the downstream TTS / voice-cloning prompt.
 
 支持 12 种常见比例预设、5 档对齐倍数（64/32/16/8/1）与宽高交换。
 
+### VSRDecodeChunked
+
+内置 `VSRDecode`（RelayFlash.decode）入口处一次性 `torch.empty([1, 3, 总帧数, 4H, 4W])`，4x 时每帧约 `3*4H*4W*4` 字节（1080p 源 ≈ 400MB/帧），8 秒 720p 就要 36GB，长视频必然 `DefaultCPUAllocator` OOM。
+
+本节点利用 RelayVSR 解码器本身的窗口化特性：`decode()` 内部按相邻关键帧对逐窗处理，每个窗口用首尾两个关键帧做条件、history 每窗重新初始化——窗口之间没有跨窗状态。因此把 `samples` 和 `images` 按关键帧对切开单独调用 decode，结果与整段解码逐帧一致，而峰值内存只跟一个窗口（默认约 16 帧）有关。
+
+- **零额外依赖**：直接调用 ComfyUI 内置的 `relay_keyframes` / `vae.decode` / `ffmpeg_utils`
+- **自动编码落盘**：每窗解完立刻 ffmpeg 编码成临时段，全部解完后 ffmpeg concat 无损拼接；文件已落盘，不需要再接 SaveVideo
+- **音轨可选合流**：接 `GetVideoComponents` 的 audio 即可自动合流，音画同步
+- **编码参数全透传**：`format` / `codec`（h264 / av1 / prores） / `bit_depth` / `color_space` / `chroma_subsampling` / `crf`，与内置 CreateVideo 同语义同取值
+- **ProRes 强制 mov 容器**、SVT-AV1 自动回落 4:2:0、HDR / HDR PQ 元数据正确写入
+- **UI 进度条接管**：临时屏蔽 decode 内部的单窗口进度条，根节点进度条显示整体帧数百分比，不会被窗口重置成 0/16 → 16/16
+- **自动清理**：临时段目录在拼接完成后用 `shutil.rmtree` 删除，工作区不留残留
+
 ## 安装
 
 ### 方式一：ComfyUI Manager（推荐）
@@ -136,6 +151,7 @@ comfyui-easy-ui/
 ├── requirements.txt          # pip 依赖（librosa）
 ├── video_audio_ui_node.py    # LoadVideoRange / LoadAudioRange
 ├── ffmpeg_utils.py           # ffmpeg/ffprobe 定位与执行
+├── vsr_decode_chunked.py     # VSRDecodeChunked（分段解码）
 ├── voice_ref_node.py         # VoiceRefDescription
 ├── voice_analysis.py         # 声学分析（VAD/F0/LTAS）
 ├── timbre_map.py             # 声学指标 → 音色描述文本

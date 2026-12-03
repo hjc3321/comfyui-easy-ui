@@ -17,6 +17,7 @@ All UI and interactions integrate natively into ComfyUI: multilingual (EN/中文
 | Load Image (None placeholder) | `EasyLoadImage` | Enhanced Load Image: optional `[None]` placeholder outputs None without errors — handy for draft workflows |
 | Batch Images (skip None) | `EasyBatchImages` | Enhanced Batch Images: dynamically extendable ports; None/empty inputs are skipped automatically (the built-in node errors out) |
 | Load Audio (None placeholder) | `EasyLoadAudio` | Enhanced Load Audio based on the built-in LoadAudio: optional `[None]` placeholder outputs None without errors |
+| VSR Decode (Chunked) | `VSRDecodeChunked` | Memory-friendly RelayVSR decoder: decodes keyframe window by keyframe window and encodes each window to disk immediately, so peak memory depends on one window (~16 frames) instead of the whole video — no more OOM on long videos |
 
 ## Key Features
 
@@ -96,6 +97,20 @@ canvas ratio (9:16 vertical) + short side (1080) + alignment (64) → 1080 × 19
 
 It offers 12 common ratio presets, 5 alignment multiples (64/32/16/8/1), and a width/height swap.
 
+### VSRDecodeChunked
+
+The built-in `VSRDecode` calls `RelayFlash.decode()`, which allocates `torch.empty([1, 3, N_frames, 4H, 4W])` upfront. Each frame at 4x ≈ `3*4H*4W*4` bytes (~400MB/frame for a 1080p source). An 8-second 720p clip therefore needs ~36GB — long videos reliably OOM with `DefaultCPUAllocator`.
+
+This node exploits an intrinsic property of the RelayVSR decoder: `decode()` internally processes the video window by window, each window conditioned on its first and last keyframes with `history` re-initialized per window — there is **no cross-window state**. So by slicing `samples` and `images` into keyframe-pair chunks and calling `decode` once per chunk, the result is bit-identical to decoding the whole video at once, while peak memory tracks only a single window (~16 frames by default).
+
+- **Zero extra dependencies**: uses ComfyUI's built-in `relay_keyframes` / `vae.decode` and this package's `ffmpeg_utils`
+- **Encoded to disk automatically**: each window is ffmpeg-encoded to a temp segment right after decoding; a final ffmpeg concat joins them losslessly. The file is already on disk — no `SaveVideo` needed
+- **Optional audio mux**: connect `GetVideoComponents`'s audio output and it's muxed in automatically, keeping A/V in sync
+- **Full encode parameter pass-through**: `format` / `codec` (h264 / av1 / prores) / `bit_depth` / `color_space` / `chroma_subsampling` / `crf`, same semantics as the built-in CreateVideo
+- **ProRes forces mov container**, SVT-AV1 auto-downgrades to 4:2:0, HDR / HDR PQ metadata written correctly
+- **UI progress bar takeover**: the per-window progress bars inside `decode()` are temporarily silenced so the node's outer progress bar shows an overall frame-percentage — no more 0/16 → 16/16 resets per window
+- **Auto cleanup**: the temp segment directory is removed with `shutil.rmtree` after concat — no workspace residue
+
 ## Installation
 
 ### Option 1: ComfyUI Manager (recommended)
@@ -136,6 +151,7 @@ comfyui-easy-ui/
 ├── requirements.txt          # pip dependencies (librosa)
 ├── video_audio_ui_node.py    # LoadVideoRange / LoadAudioRange
 ├── ffmpeg_utils.py           # ffmpeg/ffprobe locating & execution
+├── vsr_decode_chunked.py     # VSRDecodeChunked (chunked VSR decode)
 ├── voice_ref_node.py         # VoiceRefDescription
 ├── voice_analysis.py         # acoustic analysis (VAD/F0/LTAS)
 ├── timbre_map.py             # acoustic metrics -> timbre description text
