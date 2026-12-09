@@ -35,6 +35,7 @@ import gc
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import wave
 
@@ -48,6 +49,7 @@ import folder_paths
 from comfy.ldm.wan.model_vsr import relay_keyframes
 from comfy_api.input_impl import VideoFromFile
 from ffmpeg_utils import ffmpeg_exe
+
 
 
 # ---------------------------------------------------------------- 进度条接管

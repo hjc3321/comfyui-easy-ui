@@ -16,6 +16,11 @@
                                 任何接受路径字符串的下游都能接（如 8）
 10. VSRDecodeChunked            VSR Decode（分段）：RelayVSR 解码器的内存友好版，
                                 按关键帧对逐窗解码并立刻编码落盘，内存与视频总长无关
+11. EasyH3Continue              H3 续接 · 上段衔接控制：是否续接 + 两份上段尾部 latent 文件名
+12. EasyH3LatentCarry           H3 续接 · 承接上段 latent：把上段尾部物理覆写到本段开头并加 mask
+13. EasyH3LatentSave            H3 续接 · 保存尾部 latent：只填文件名，默认只存续接要用的尾部
+14. EasyH3LatentLoad            H3 续接 · 读取尾部 latent：单独读一个文件（调试用）
+15. EasyH3TrimHead              H3 续接 · 裁掉重叠头部：续接时裁掉开头重叠帧（画面+音频）
 
 5/6 的节点界面移植自 WhatDreamsCost-ComfyUI 的 LoadVideoUI /
 LoadAudioUI（Time/Frames 切换、Crop 裁剪框、时间轴、上传与拖拽），
@@ -107,11 +112,15 @@ from vsr_decode_chunked import (  # noqa: E402
     NODE_CLASS_MAPPINGS as _VSR_CLASSES,
     NODE_DISPLAY_NAME_MAPPINGS as _VSR_NAMES,
 )
+from h3_latent import (  # noqa: E402
+    NODE_CLASS_MAPPINGS as _SEG_CLASSES,
+    NODE_DISPLAY_NAME_MAPPINGS as _SEG_NAMES,
+)
 
 NODE_CLASS_MAPPINGS = {**_VOICE_CLASSES, **_RES_CLASSES, **_IMG_CLASSES, **_AUD_CLASSES, **_AV_CLASSES,
-                       **_H3_CLASSES, **_VP_CLASSES, **_VSR_CLASSES}
+                       **_H3_CLASSES, **_VP_CLASSES, **_VSR_CLASSES, **_SEG_CLASSES}
 NODE_DISPLAY_NAME_MAPPINGS = {**_VOICE_NAMES, **_RES_NAMES, **_IMG_NAMES, **_AUD_NAMES, **_AV_NAMES,
-                              **_H3_NAMES, **_VP_NAMES, **_VSR_NAMES}
+                              **_H3_NAMES, **_VP_NAMES, **_VSR_NAMES, **_SEG_NAMES}
 
 WEB_DIRECTORY = "./web/js"
 

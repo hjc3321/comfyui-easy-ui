@@ -1,138 +1,506 @@
 {
-  "nodeDefs": {
-    "VSRDecodeChunked": {
-      "display_name": "VSR Decode (Chunked)",
-      "description": "Memory-friendly VSRDecode: decodes keyframe window by keyframe window and encodes each window to disk right away, so peak memory depends on one window (~16 frames) instead of the whole video. Output matches the built-in VSRDecode. The file is already written, no SaveVideo needed.",
-      "inputs": {
-        "vae": { "name": "vae" },
-        "samples": { "name": "samples", "tooltip": "From KSampler, the 1-step RelayVSR sampling result" },
-        "images": { "name": "images", "tooltip": "The same low-quality video fed to RelayVSR Conditioning" },
-        "detail": { "name": "detail", "tooltip": "How much of the detail the decoder adds is kept, 1 is the full output" },
-        "fps": { "name": "fps", "tooltip": "Output frame rate, keep it equal to the source" },
-        "format": { "name": "format", "tooltip": "auto: ProRes uses mov, AV1 uses webm, everything else mp4" },
-        "codec": { "name": "codec" },
-        "bit_depth": { "name": "bit depth", "tooltip": "auto: 8-bit for sRGB, 10-bit for HDR" },
-        "color_space": { "name": "color space", "tooltip": "Colorspace of the input images: HDR = BT.2020/HLG, HDR PQ = BT.2020/PQ. Sets metadata and bit depth only, no tone mapping" },
-        "chroma_subsampling": { "name": "chroma subsampling", "tooltip": "AV1 falls back to 4:2:0 when 4:2:2 or 4:4:4 is requested" },
-        "crf": { "name": "crf", "tooltip": "Quality: x264 range 0-51, AV1 range 0-63, lower is sharper. Ignored by ProRes" },
-        "filename_prefix": { "name": "filename prefix" },
-        "audio": { "name": "audio", "tooltip": "Optional: connect GetVideoComponents audio to mux it into the output" }
-      }
+ "nodeDefs": {
+  "VSRDecodeChunked": {
+   "display_name": "VSR Decode (Chunked)",
+   "description": "Memory-friendly VSRDecode: decodes keyframe window by keyframe window and encodes each window to disk right away, so peak memory depends on one window (~16 frames) instead of the whole video. Output matches the built-in VSRDecode. The file is already written, no SaveVideo needed.",
+   "inputs": {
+    "vae": {
+     "name": "vae"
     },
-    "VoiceRefDescription": {
-      "display_name": "Voice Reference Description",
-      "description": "Analyze timbre features of multiple reference audios and merge them with their usage notes into prompt text (unconnected audio is skipped; too-short audio raises an error; audio over 15s triggers a UI warning).",
-      "inputs": {
-        "output_mode": { "name": "output mode", "tooltip": "natural description: node outputs a natural-language timbre description directly (no gender identification); DSP acoustic features: outputs only raw DSP metrics (F0, formants, spectrum, etc.) plus an instruction asking the LLM to convert them into a natural-language description (without stating or inferring gender)" },
-        "audio_1": { "name": "audio_1", "tooltip": "1st reference audio (connect LoadAudio)" },
-        "text_1": { "name": "note_1", "tooltip": "Usage note for the 1st audio, concatenated directly with the timbre description, e.g. Audio 1: " },
-        "audio_2": { "name": "audio_2", "tooltip": "2nd reference audio (skipped if not connected)" },
-        "text_2": { "name": "note_2", "tooltip": "Usage note for the 2nd audio" },
-        "audio_3": { "name": "audio_3", "tooltip": "3rd reference audio (skipped if not connected)" },
-        "text_3": { "name": "note_3", "tooltip": "Usage note for the 3rd audio" },
-        "audio_4": { "name": "audio_4", "tooltip": "4th reference audio (skipped if not connected)" },
-        "text_4": { "name": "note_4", "tooltip": "Usage note for the 4th audio" },
-        "audio_5": { "name": "audio_5", "tooltip": "5th reference audio (skipped if not connected)" },
-        "text_5": { "name": "note_5", "tooltip": "Usage note for the 5th audio" }
-      },
-      "outputs": {
-        "0": { "name": "voice_prompt", "tooltip": "Usage notes + timbre descriptions, joined as text" }
-      }
+    "samples": {
+     "name": "samples",
+     "tooltip": "From KSampler, the 1-step RelayVSR sampling result"
     },
-    "ResolutionSelectorShortSide": {
-      "display_name": "Resolution by Short Side",
-      "description": "Compute width/height from canvas aspect ratio + short side + alignment, more intuitive than megapixels.",
-      "inputs": {
-        "aspect_ratio": { "name": "aspect_ratio", "tooltip": "Canvas aspect ratio" },
-        "short_side": { "name": "short_side", "tooltip": "Pixel value of the short side (e.g. 768 / 1080)" },
-        "align": { "name": "align", "tooltip": "Alignment multiple for width/height (default 64)" },
-        "swap": { "name": "swap", "tooltip": "Swap width and height" }
-      },
-      "outputs": {
-        "0": { "name": "width" },
-        "1": { "name": "height" }
-      }
+    "images": {
+     "name": "images",
+     "tooltip": "The same low-quality video fed to RelayVSR Conditioning"
     },
-    "EasyLoadImage": {
-      "display_name": "Load Image (None placeholder)",
-      "description": "Enhanced Load Image: supports selecting None as a placeholder and outputs None instead of raising an error.",
-      "inputs": {
-        "image": { "name": "image", "tooltip": "Pick an image from the input folder; selecting [None] outputs None (placeholder)" }
-      },
-      "outputs": {
-        "0": { "name": "image", "tooltip": "Image tensor; None when placeholder is selected" },
-        "1": { "name": "mask", "tooltip": "Mask tensor; None when placeholder is selected" }
-      }
+    "detail": {
+     "name": "detail",
+     "tooltip": "How much of the detail the decoder adds is kept, 1 is the full output"
     },
-    "EasyBatchImages": {
-      "display_name": "Batch Images (skip None)",
-      "description": "Enhanced Batch Images: input ports expand dynamically, None/empty inputs are skipped automatically (the built-in node raises an error).",
-      "inputs": {
-        "image_1": { "name": "image_1", "tooltip": "1st image; skipped when None or empty" },
-        "image_2": { "name": "image_2", "tooltip": "2nd image; skipped when None or empty" }
-      },
-      "outputs": {
-        "0": { "name": "image", "tooltip": "Merged image batch" }
-      }
+    "fps": {
+     "name": "fps",
+     "tooltip": "Output frame rate, keep it equal to the source"
     },
-    "EasyLoadAudio": {
-      "display_name": "Load Audio (None placeholder)",
-      "description": "Enhanced Load Audio (based on the built-in LoadAudio): supports selecting None as a placeholder and outputs None instead of raising an error.",
-      "inputs": {
-        "audio": { "name": "audio", "tooltip": "Pick audio (or a video with an audio track) from the input folder, or upload; selecting [None] outputs None (placeholder)" }
-      },
-      "outputs": {
-        "0": { "name": "audio", "tooltip": "AUDIO dict (waveform + sample_rate); None when placeholder is selected" }
-      }
+    "format": {
+     "name": "format",
+     "tooltip": "auto: ProRes uses mov, AV1 uses webm, everything else mp4"
     },
-    "LoadVideoRange": {
-      "display_name": "Load Video (range)",
-      "description": "Pick a video range on the node UI (seconds or frames, with interactive crop and resize). Outputs both the selected segment and the full segment (images + audio).",
-      "inputs": {
-        "video": { "name": "video", "tooltip": "Pick a video from the input folder, or upload / drop a file (absolute paths supported on desktop)" },
-        "start_time": { "name": "start (s)", "tooltip": "Selection start in seconds (Time mode)" },
-        "end_time": { "name": "end (s)", "tooltip": "Selection end; 0 means the end of the video" },
-        "duration": { "name": "duration (s)", "tooltip": "Selection length in seconds; linked to the start time" },
-        "start_frame": { "name": "start (frame)", "tooltip": "Selection start frame (Frames mode)" },
-        "end_frame": { "name": "end (frame)", "tooltip": "Selection end frame; 0 means the end of the video" },
-        "duration_frames": { "name": "duration (frames)", "tooltip": "Selection length in frames; linked to the start frame" },
-        "resize_method": { "name": "resize", "tooltip": "How to fit the custom width/height" },
-        "custom_width": { "name": "w (0 = source)", "tooltip": "Output width; 0 uses the source width" },
-        "custom_height": { "name": "h (0 = source)", "tooltip": "Output height; 0 uses the source height" },
-        "frame_rate": { "name": "fps", "tooltip": "Extract frames at this frame rate" },
-        "display_mode": { "name": "display mode", "tooltip": "UI display mode: seconds / frames (controlled by the toggle on the node)" },
-        "crop_x": { "name": "crop x", "tooltip": "Crop area top-left X (normalized 0~1, driven by the crop box)" },
-        "crop_y": { "name": "crop y", "tooltip": "Crop area top-left Y (normalized 0~1, driven by the crop box)" },
-        "crop_w": { "name": "crop w", "tooltip": "Crop area width (normalized 0~1, driven by the crop box)" },
-        "crop_h": { "name": "crop h", "tooltip": "Crop area height (normalized 0~1, driven by the crop box)" }
-      },
-      "outputs": {
-        "0": { "name": "images (selection)", "tooltip": "Selected video segment frames" },
-        "1": { "name": "audio (selection)", "tooltip": "Selected video segment audio; silence when there is no audio track" },
-        "2": { "name": "duration", "tooltip": "Selected segment duration in seconds" },
-        "3": { "name": "frame count", "tooltip": "Selected segment frame count" },
-        "4": { "name": "images (full)", "tooltip": "Full video frames (untrimmed range)" },
-        "5": { "name": "audio (full)", "tooltip": "Full video audio (untrimmed range)" },
-        "6": { "name": "full frame count", "tooltip": "Full segment frame count" },
-        "7": { "name": "start frame", "tooltip": "Start frame of the selection" },
-        "8": { "name": "end frame", "tooltip": "End frame of the selection" }
-      }
+    "codec": {
+     "name": "codec"
     },
-    "LoadAudioRange": {
-      "display_name": "Load Audio (range)",
-      "description": "Pick an audio range on the node UI. Outputs both the selected segment and the full segment.",
-      "inputs": {
-        "audio": { "name": "audio", "tooltip": "Pick audio (or a video with an audio track) from the input folder, or upload / drop a file (absolute paths supported on desktop)" },
-        "start_time": { "name": "start (s)", "tooltip": "Selection start in seconds" },
-        "end_time": { "name": "end (s)", "tooltip": "Selection end; 0 means the end of the audio" },
-        "duration": { "name": "duration (s)", "tooltip": "Selection length in seconds; linked to the start time" }
-      },
-      "outputs": {
-        "0": { "name": "audio (selection)", "tooltip": "Selected audio segment" },
-        "1": { "name": "audio (full)", "tooltip": "Full audio segment (untrimmed)" },
-        "2": { "name": "duration", "tooltip": "Selected segment duration in seconds" },
-        "3": { "name": "full duration", "tooltip": "Full segment duration in seconds" }
-      }
+    "bit_depth": {
+     "name": "bit depth",
+     "tooltip": "auto: 8-bit for sRGB, 10-bit for HDR"
+    },
+    "color_space": {
+     "name": "color space",
+     "tooltip": "Colorspace of the input images: HDR = BT.2020/HLG, HDR PQ = BT.2020/PQ. Sets metadata and bit depth only, no tone mapping"
+    },
+    "chroma_subsampling": {
+     "name": "chroma subsampling",
+     "tooltip": "AV1 falls back to 4:2:0 when 4:2:2 or 4:4:4 is requested"
+    },
+    "crf": {
+     "name": "crf",
+     "tooltip": "Quality: x264 range 0-51, AV1 range 0-63, lower is sharper. Ignored by ProRes"
+    },
+    "filename_prefix": {
+     "name": "filename prefix"
+    },
+    "audio": {
+     "name": "audio",
+     "tooltip": "Optional: connect GetVideoComponents audio to mux it into the output"
     }
+   }
+  },
+  "VoiceRefDescription": {
+   "display_name": "Voice Reference Description",
+   "description": "Analyze timbre features of multiple reference audios and merge them with their usage notes into prompt text (unconnected audio is skipped; too-short audio raises an error; audio over 15s triggers a UI warning).",
+   "inputs": {
+    "output_mode": {
+     "name": "output mode",
+     "tooltip": "natural description: node outputs a natural-language timbre description directly (no gender identification); DSP acoustic features: outputs only raw DSP metrics (F0, formants, spectrum, etc.) plus an instruction asking the LLM to convert them into a natural-language description (without stating or inferring gender)"
+    },
+    "audio_1": {
+     "name": "audio_1",
+     "tooltip": "1st reference audio (connect LoadAudio)"
+    },
+    "text_1": {
+     "name": "note_1",
+     "tooltip": "Usage note for the 1st audio, concatenated directly with the timbre description, e.g. Audio 1: "
+    },
+    "audio_2": {
+     "name": "audio_2",
+     "tooltip": "2nd reference audio (skipped if not connected)"
+    },
+    "text_2": {
+     "name": "note_2",
+     "tooltip": "Usage note for the 2nd audio"
+    },
+    "audio_3": {
+     "name": "audio_3",
+     "tooltip": "3rd reference audio (skipped if not connected)"
+    },
+    "text_3": {
+     "name": "note_3",
+     "tooltip": "Usage note for the 3rd audio"
+    },
+    "audio_4": {
+     "name": "audio_4",
+     "tooltip": "4th reference audio (skipped if not connected)"
+    },
+    "text_4": {
+     "name": "note_4",
+     "tooltip": "Usage note for the 4th audio"
+    },
+    "audio_5": {
+     "name": "audio_5",
+     "tooltip": "5th reference audio (skipped if not connected)"
+    },
+    "text_5": {
+     "name": "note_5",
+     "tooltip": "Usage note for the 5th audio"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "voice_prompt",
+     "tooltip": "Usage notes + timbre descriptions, joined as text"
+    }
+   }
+  },
+  "ResolutionSelectorShortSide": {
+   "display_name": "Resolution by Short Side",
+   "description": "Compute width/height from canvas aspect ratio + short side + alignment, more intuitive than megapixels.",
+   "inputs": {
+    "aspect_ratio": {
+     "name": "aspect_ratio",
+     "tooltip": "Canvas aspect ratio"
+    },
+    "short_side": {
+     "name": "short_side",
+     "tooltip": "Pixel value of the short side (e.g. 768 / 1080)"
+    },
+    "align": {
+     "name": "align",
+     "tooltip": "Alignment multiple for width/height (default 64)"
+    },
+    "swap": {
+     "name": "swap",
+     "tooltip": "Swap width and height"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "width"
+    },
+    "1": {
+     "name": "height"
+    }
+   }
+  },
+  "EasyLoadImage": {
+   "display_name": "Load Image (None placeholder)",
+   "description": "Enhanced Load Image: supports selecting None as a placeholder and outputs None instead of raising an error.",
+   "inputs": {
+    "image": {
+     "name": "image",
+     "tooltip": "Pick an image from the input folder; selecting [None] outputs None (placeholder)"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "image",
+     "tooltip": "Image tensor; None when placeholder is selected"
+    },
+    "1": {
+     "name": "mask",
+     "tooltip": "Mask tensor; None when placeholder is selected"
+    }
+   }
+  },
+  "EasyBatchImages": {
+   "display_name": "Batch Images (skip None)",
+   "description": "Enhanced Batch Images: input ports expand dynamically, None/empty inputs are skipped automatically (the built-in node raises an error).",
+   "inputs": {
+    "image_1": {
+     "name": "image_1",
+     "tooltip": "1st image; skipped when None or empty"
+    },
+    "image_2": {
+     "name": "image_2",
+     "tooltip": "2nd image; skipped when None or empty"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "image",
+     "tooltip": "Merged image batch"
+    }
+   }
+  },
+  "EasyLoadAudio": {
+   "display_name": "Load Audio (None placeholder)",
+   "description": "Enhanced Load Audio (based on the built-in LoadAudio): supports selecting None as a placeholder and outputs None instead of raising an error.",
+   "inputs": {
+    "audio": {
+     "name": "audio",
+     "tooltip": "Pick audio (or a video with an audio track) from the input folder, or upload; selecting [None] outputs None (placeholder)"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "audio",
+     "tooltip": "AUDIO dict (waveform + sample_rate); None when placeholder is selected"
+    }
+   }
+  },
+  "LoadVideoRange": {
+   "display_name": "Load Video (range)",
+   "description": "Pick a video range on the node UI (seconds or frames, with interactive crop and resize). Outputs both the selected segment and the full segment (images + audio).",
+   "inputs": {
+    "video": {
+     "name": "video",
+     "tooltip": "Pick a video from the input folder, or upload / drop a file (absolute paths supported on desktop)"
+    },
+    "start_time": {
+     "name": "start (s)",
+     "tooltip": "Selection start in seconds (Time mode)"
+    },
+    "end_time": {
+     "name": "end (s)",
+     "tooltip": "Selection end; 0 means the end of the video"
+    },
+    "duration": {
+     "name": "duration (s)",
+     "tooltip": "Selection length in seconds; linked to the start time"
+    },
+    "start_frame": {
+     "name": "start (frame)",
+     "tooltip": "Selection start frame (Frames mode)"
+    },
+    "end_frame": {
+     "name": "end (frame)",
+     "tooltip": "Selection end frame; 0 means the end of the video"
+    },
+    "duration_frames": {
+     "name": "duration (frames)",
+     "tooltip": "Selection length in frames; linked to the start frame"
+    },
+    "resize_method": {
+     "name": "resize",
+     "tooltip": "How to fit the custom width/height"
+    },
+    "custom_width": {
+     "name": "w (0 = source)",
+     "tooltip": "Output width; 0 uses the source width"
+    },
+    "custom_height": {
+     "name": "h (0 = source)",
+     "tooltip": "Output height; 0 uses the source height"
+    },
+    "frame_rate": {
+     "name": "fps",
+     "tooltip": "Extract frames at this frame rate"
+    },
+    "display_mode": {
+     "name": "display mode",
+     "tooltip": "UI display mode: seconds / frames (controlled by the toggle on the node)"
+    },
+    "crop_x": {
+     "name": "crop x",
+     "tooltip": "Crop area top-left X (normalized 0~1, driven by the crop box)"
+    },
+    "crop_y": {
+     "name": "crop y",
+     "tooltip": "Crop area top-left Y (normalized 0~1, driven by the crop box)"
+    },
+    "crop_w": {
+     "name": "crop w",
+     "tooltip": "Crop area width (normalized 0~1, driven by the crop box)"
+    },
+    "crop_h": {
+     "name": "crop h",
+     "tooltip": "Crop area height (normalized 0~1, driven by the crop box)"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "images (selection)",
+     "tooltip": "Selected video segment frames"
+    },
+    "1": {
+     "name": "audio (selection)",
+     "tooltip": "Selected video segment audio; silence when there is no audio track"
+    },
+    "2": {
+     "name": "duration",
+     "tooltip": "Selected segment duration in seconds"
+    },
+    "3": {
+     "name": "frame count",
+     "tooltip": "Selected segment frame count"
+    },
+    "4": {
+     "name": "images (full)",
+     "tooltip": "Full video frames (untrimmed range)"
+    },
+    "5": {
+     "name": "audio (full)",
+     "tooltip": "Full video audio (untrimmed range)"
+    },
+    "6": {
+     "name": "full frame count",
+     "tooltip": "Full segment frame count"
+    },
+    "7": {
+     "name": "start frame",
+     "tooltip": "Start frame of the selection"
+    },
+    "8": {
+     "name": "end frame",
+     "tooltip": "End frame of the selection"
+    }
+   }
+  },
+  "LoadAudioRange": {
+   "display_name": "Load Audio (range)",
+   "description": "Pick an audio range on the node UI. Outputs both the selected segment and the full segment.",
+   "inputs": {
+    "audio": {
+     "name": "audio",
+     "tooltip": "Pick audio (or a video with an audio track) from the input folder, or upload / drop a file (absolute paths supported on desktop)"
+    },
+    "start_time": {
+     "name": "start (s)",
+     "tooltip": "Selection start in seconds"
+    },
+    "end_time": {
+     "name": "end (s)",
+     "tooltip": "Selection end; 0 means the end of the audio"
+    },
+    "duration": {
+     "name": "duration (s)",
+     "tooltip": "Selection length in seconds; linked to the start time"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "audio (selection)",
+     "tooltip": "Selected audio segment"
+    },
+    "1": {
+     "name": "audio (full)",
+     "tooltip": "Full audio segment (untrimmed)"
+    },
+    "2": {
+     "name": "duration",
+     "tooltip": "Selected segment duration in seconds"
+    },
+    "3": {
+     "name": "full duration",
+     "tooltip": "Full segment duration in seconds"
+    }
+   }
+  },
+  "EasyH3LatentSave": {
+   "display_name": "H3 Continue · Save segment latent",
+   "description": "Saves this segment's H3 AV latent to ComfyUI/output/. By default only the tail used by continuation is saved. 39 frames (12 tokens, ~8 MB) is recommended: at use time the tail is sliced to the configured overlap, so one file serves both 22 and 39 (verified bit-identical to saving 22 directly). Saving 22 is smaller (~4.7 MB) but can no longer serve 39.",
+   "inputs": {
+    "latent": {
+     "name": "latent"
+    },
+    "file": {
+     "name": "file name",
+     "tooltip": "Relative to output/, e.g. seg1_pass1.safetensors; use a different name per segment"
+    },
+    "scope": {
+     "name": "save scope",
+     "tooltip": "Tail only = just the tail that continuation reads (constant size, recommended); Full latent = keep the whole segment"
+    },
+    "tail_frames": {
+     "name": "tail frames saved",
+     "tooltip": "Frames of tail to save; legal 22/39/56..., 39 recommended (one step wider than use). At use time either 22 or 39 can be sliced from this file"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "latent",
+     "tooltip": "Passed through to VAEDecode"
+    },
+    "1": {
+     "name": "file",
+     "tooltip": "Written file name, handy to copy into the next run"
+    }
+   }
+  },
+  "EasyH3LatentLoad": {
+   "display_name": "H3 Continue · Load tail latent",
+   "description": "Loads a previous segment's tail latent by filename (looks in input/ first, then output/). Drop the latent into ComfyUI/input/ and type its name here.",
+   "inputs": {
+    "file": {
+     "name": "file",
+     "tooltip": "e.g. seg1_pass1.safetensors; a missing file reports candidates"
+    },
+    "on_missing": {
+     "name": "on missing",
+     "tooltip": "error: raise; empty: treat as chain head"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "latent",
+     "tooltip": "Connect to the carry node's pre_seg_latent"
+    }
+   }
+  },
+  "EasyH3Continue": {
+   "display_name": "H3 Continue · Segment hand-off",
+   "description": "The three continuation parameters: whether to continue, previous pass-1 (low-res) tail latent, previous pass-2 (high-res) tail latent. When off, no file is read and both outputs are empty markers (this run is the chain head). When on, each non-empty file is loaded and feeds its carry node. Filling only one is allowed - a single-pass workflow only fills pass 1, and the pass-2 branch falls back to a plain generation.",
+   "inputs": {
+    "enabled": {
+     "name": "continue",
+     "tooltip": "Off = plain chain-head generation; On = prepend the previous segment's tail latent"
+    },
+    "pass1_file": {
+     "name": "prev pass-1 tail latent",
+     "tooltip": "The file saved by the previous segment, e.g. seg1_pass1.safetensors; the tail is sliced automatically. Single-pass workflows fill only this one"
+    },
+    "pass2_file": {
+     "name": "prev pass-2 tail latent",
+     "tooltip": "The file saved by the previous segment, e.g. seg1_pass2.safetensors; the tail is sliced automatically. Leave empty to skip carry on this branch (normal for single-pass workflows)"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "pass1_latent",
+     "tooltip": "To the pass-1 carry node's pre_seg_latent"
+    },
+    "1": {
+     "name": "pass2_latent",
+     "tooltip": "To the pass-2 carry node's pre_seg_latent"
+    },
+    "2": {
+     "name": "enabled",
+     "tooltip": "The switch itself; wire it into EasyH3TrimHead.enabled so trimming follows automatically"
+    }
+   }
+  },
+  "EasyH3TrimHead": {
+   "display_name": "H3 Continue · Trim overlapped head",
+   "description": "Trims the overlapping head (image + audio) when continuing; passes through on a chain-head run. Overlap must be 17k+5 (22 / 39 / 56 ...) - H3 quantises the latent time axis in 17-frame blocks, so whole-second values (24 / 48) are not on the grid and get floored to the nearest legal value.",
+   "inputs": {
+    "images": {
+     "name": "images"
+    },
+    "audio": {
+     "name": "audio"
+    },
+    "enabled": {
+     "name": "trim head",
+     "tooltip": "Keep in sync with the continue switch"
+    },
+    "frames": {
+     "name": "overlap frames",
+     "tooltip": "Overlap frames: legal values are 22 / 39 / 56 / 73 ... (= 17k+5), default 22 (7 tokens, ~0.92 s). Must equal the carry frame count; illegal values are floored"
+    },
+    "fps": {
+     "name": "fps",
+     "tooltip": "Used to convert frames into audio seconds"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "images",
+     "tooltip": "To CreateVideo"
+    },
+    "1": {
+     "name": "audio",
+     "tooltip": "To CreateVideo"
+    }
+   }
+  },
+  "EasyH3LatentCarry": {
+   "display_name": "H3 Continue · Carry previous latent",
+   "description": "Overwrites the head of this segment with the previous segment tail latent and locks it with a noise_mask. On a chain-head run pre_seg_latent is an empty marker: the node passes through without any mask, so the segment is a plain generation. taper_steps=0 hard-locks the whole prefix; >0 (default 4) releases the earlier tokens and ramps the last few down to 0. The audio prefix feathers out at its tail (audio_feather, default 8 ticks) so the mask has no step at the unlock point; otherwise the model restarts speech there. Spatial size must match across segments - no implicit rescale.",
+   "inputs": {
+    "latent": {
+     "name": "segment latent",
+     "tooltip": "From the H3 sampler latent output"
+    },
+    "pre_seg_latent": {
+     "name": "previous segment latent",
+     "tooltip": "From the continuation gate's pass1_latent / pass2_latent. On a chain-head run it is the empty marker emitted by that node, and the latent passes through untouched"
+    },
+    "frames": {
+     "name": "carry frames",
+     "tooltip": "Must be 17k+5 (22/39/56...); sliced from the tail, illegal values floored"
+    },
+    "carry_audio": {
+     "name": "carry audio",
+     "tooltip": "When off the audio is fully regenerated but still gets an all-ones mask"
+    },
+    "mask_shape": {
+     "name": "mask shape",
+     "tooltip": "compact (broadcast) / full (elementwise) - equivalent"
+    },
+    "taper_steps": {
+     "name": "video taper tokens",
+     "tooltip": "Default 4; 0 hard-locks the whole prefix"
+    },
+    "audio_feather": {
+     "name": "audio feather ticks",
+     "tooltip": "Default 8 (40 ticks ~ 1 s); audio fades out into new content here, 0 = hard lock which restarts speech at the unlock point"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "latent",
+     "tooltip": "To the sampler / upscaler"
+    }
+   }
   }
+ }
 }

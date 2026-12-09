@@ -1,138 +1,506 @@
 {
-  "nodeDefs": {
-    "VSRDecodeChunked": {
-      "display_name": "VSR 解码（分段）",
-      "description": "VSRDecode 的内存友好版：按关键帧对逐窗解码，每窗解完立刻编码落盘，峰值内存只跟一个窗口（约 16 帧）有关，与视频总长无关。结果与内置 VSRDecode 一致；文件已写好，无需再接 SaveVideo。",
-      "inputs": {
-        "vae": { "name": "vae" },
-        "samples": { "name": "samples", "tooltip": "来自 KSampler，RelayVSR 的 1 步采样结果" },
-        "images": { "name": "images", "tooltip": "与 RelayVSR Conditioning 给的是同一段低清视频" },
-        "detail": { "name": "细节", "tooltip": "解码器补充的细节比例，1 为全量" },
-        "fps": { "name": "帧率", "tooltip": "成片帧率，与源视频保持一致" },
-        "format": { "name": "容器", "tooltip": "auto：ProRes 用 mov，AV1 用 webm，其余 mp4" },
-        "codec": { "name": "编码" },
-        "bit_depth": { "name": "位深", "tooltip": "auto：sRGB 用 8bit，HDR 用 10bit" },
-        "color_space": { "name": "色彩空间", "tooltip": "描述输入图像的色彩空间：HDR=BT.2020/HLG，HDR PQ=BT.2020/PQ。只设元数据与位深，不做色调映射" },
-        "chroma_subsampling": { "name": "色度采样", "tooltip": "AV1 不支持 422/444 时自动退到 420" },
-        "crf": { "name": "crf", "tooltip": "质量：x264 范围 0-51，AV1 范围 0-63，越小越清晰。ProRes 忽略此值" },
-        "filename_prefix": { "name": "文件名前缀" },
-        "audio": { "name": "音频", "tooltip": "可选：接 GetVideoComponents 的 audio，合流后音画同步" }
-      }
+ "nodeDefs": {
+  "VSRDecodeChunked": {
+   "display_name": "VSR 解码（分段）",
+   "description": "VSRDecode 的内存友好版：按关键帧对逐窗解码，每窗解完立刻编码落盘，峰值内存只跟一个窗口（约 16 帧）有关，与视频总长无关。结果与内置 VSRDecode 一致；文件已写好，无需再接 SaveVideo。",
+   "inputs": {
+    "vae": {
+     "name": "vae"
     },
-    "VoiceRefDescription": {
-      "display_name": "音色参考描述",
-      "description": "分析多路参考音频的音色特征，与各自的用途说明拼接为提示词文本（未接入的音频自动跳过；过短报错；超 15s 界面告警）",
-      "inputs": {
-        "output_mode": { "name": "输出模式", "tooltip": "natural description：节点直接输出自然语言音色描述（不识别性别）；DSP acoustic features：仅输出原始 DSP 声学特征数值（F0、共振峰、频谱等），并附说明让 LLM 自行转换为自然语言音色描述（不识别、不推断性别）" },
-        "audio_1": { "name": "音频1", "tooltip": "第 1 路参考音频（接 LoadAudio）" },
-        "text_1": { "name": "说明1", "tooltip": "第 1 路音频的用途说明，与音色描述直接拼接，例如：Audio 1:" },
-        "audio_2": { "name": "音频2", "tooltip": "第 2 路参考音频（不接则跳过）" },
-        "text_2": { "name": "说明2", "tooltip": "第 2 路音频的用途说明" },
-        "audio_3": { "name": "音频3", "tooltip": "第 3 路参考音频（不接则跳过）" },
-        "text_3": { "name": "说明3", "tooltip": "第 3 路音频的用途说明" },
-        "audio_4": { "name": "音频4", "tooltip": "第 4 路参考音频（不接则跳过）" },
-        "text_4": { "name": "说明4", "tooltip": "第 4 路音频的用途说明" },
-        "audio_5": { "name": "音频5", "tooltip": "第 5 路参考音频（不接则跳过）" },
-        "text_5": { "name": "说明5", "tooltip": "第 5 路音频的用途说明" }
-      },
-      "outputs": {
-        "0": { "name": "音色提示词", "tooltip": "用途说明 + 音色描述（自然语言或 DSP 声学特征，由输出模式决定）" }
-      }
+    "samples": {
+     "name": "samples",
+     "tooltip": "来自 KSampler，RelayVSR 的 1 步采样结果"
     },
-    "ResolutionSelectorShortSide": {
-      "display_name": "分辨率选择器·最短边",
-      "description": "按画布比例 + 最短边 + 对齐倍数计算宽高，比百万像素输入更直观",
-      "inputs": {
-        "aspect_ratio": { "name": "画布比例", "tooltip": "画布比例" },
-        "short_side": { "name": "最短边", "tooltip": "最短边的像素值（更直观：768/1080 等）" },
-        "align": { "name": "对齐", "tooltip": "宽高对齐倍数（缺省 64，可改 32/16/8）" },
-        "swap": { "name": "交换宽高", "tooltip": "交换宽高（把竖屏输出成横屏等）" }
-      },
-      "outputs": {
-        "0": { "name": "宽度" },
-        "1": { "name": "高度" }
-      }
+    "images": {
+     "name": "images",
+     "tooltip": "与 RelayVSR Conditioning 给的是同一段低清视频"
     },
-    "EasyLoadImage": {
-      "display_name": "加载图像 (None占位)",
-      "description": "增强版 Load Image：支持选择 None 作为占位，输出为 None 而不报错",
-      "inputs": {
-        "image": { "name": "图片", "tooltip": "从 input 目录选择图片；选 [None] 不使用图片 时输出 None（占位）" }
-      },
-      "outputs": {
-        "0": { "name": "图像", "tooltip": "图片张量；选择 None 时输出 None" },
-        "1": { "name": "遮罩", "tooltip": "遮罩张量；选择 None 时输出 None" }
-      }
+    "detail": {
+     "name": "细节",
+     "tooltip": "解码器补充的细节比例，1 为全量"
     },
-    "EasyBatchImages": {
-      "display_name": "批量图像 (跳过None)",
-      "description": "增强版 Batch Images：输入端口可动态扩展，None/空输入自动跳过（内置节点会报错）",
-      "inputs": {
-        "image_1": { "name": "图像1", "tooltip": "第 1 路图片；为 None 或空时自动跳过" },
-        "image_2": { "name": "图像2", "tooltip": "第 2 路图片；为 None 或空时自动跳过" }
-      },
-      "outputs": {
-        "0": { "name": "图像", "tooltip": "合并后的图片批次" }
-      }
+    "fps": {
+     "name": "帧率",
+     "tooltip": "成片帧率，与源视频保持一致"
     },
-    "EasyLoadAudio": {
-      "display_name": "加载音频 (None占位)",
-      "description": "增强版 Load Audio：基于内置 LoadAudio 修改，支持选择 None 作为占位，输出为 None 而不报错",
-      "inputs": {
-        "audio": { "name": "音频", "tooltip": "从 input 目录选择音频（含带音轨的视频），或上传；选 [None] 不使用音频 时输出 None（占位）" }
-      },
-      "outputs": {
-        "0": { "name": "音频", "tooltip": "AUDIO 字典（waveform + sample_rate）；选择 None 时输出 None" }
-      }
+    "format": {
+     "name": "容器",
+     "tooltip": "auto：ProRes 用 mov，AV1 用 webm，其余 mp4"
     },
-    "LoadVideoRange": {
-      "display_name": "加载视频 (界面选区)",
-      "description": "在节点界面上选择视频区间（秒/帧可切换，支持画面裁剪与缩放），输出「选择的视频段」与「整个视频段」的画面和音频",
-      "inputs": {
-        "video": { "name": "视频", "tooltip": "从 input 目录选择视频，或上传 / 拖入视频文件（桌面环境支持绝对路径）" },
-        "start_time": { "name": "起点(秒)", "tooltip": "选择区间起点，单位秒（Time 模式）" },
-        "end_time": { "name": "终点(秒)", "tooltip": "选择区间终点；0 表示到视频结尾" },
-        "duration": { "name": "时长(秒)", "tooltip": "选择区间时长；与起点联动" },
-        "start_frame": { "name": "起点(帧)", "tooltip": "选择区间起始帧（Frames 模式）" },
-        "end_frame": { "name": "终点(帧)", "tooltip": "选择区间结束帧；0 表示到视频结尾" },
-        "duration_frames": { "name": "时长(帧)", "tooltip": "选择区间帧数；与起始帧联动" },
-        "resize_method": { "name": "缩放方式", "tooltip": "自定义宽高时采用的缩放方式" },
-        "custom_width": { "name": "宽(0=原始)", "tooltip": "输出宽度；0 表示使用原始宽度" },
-        "custom_height": { "name": "高(0=原始)", "tooltip": "输出高度；0 表示使用原始高度" },
-        "frame_rate": { "name": "帧率", "tooltip": "按该帧率抽取帧" },
-        "display_mode": { "name": "显示模式", "tooltip": "界面显示模式：秒 / 帧（由节点界面上的切换按钮控制）" },
-        "crop_x": { "name": "裁剪X", "tooltip": "画面裁剪区左上角 X（归一化 0~1，由裁剪框控制）" },
-        "crop_y": { "name": "裁剪Y", "tooltip": "画面裁剪区左上角 Y（归一化 0~1，由裁剪框控制）" },
-        "crop_w": { "name": "裁剪宽", "tooltip": "画面裁剪区宽度（归一化 0~1，由裁剪框控制）" },
-        "crop_h": { "name": "裁剪高", "tooltip": "画面裁剪区高度（归一化 0~1，由裁剪框控制）" }
-      },
-      "outputs": {
-        "0": { "name": "所选画面", "tooltip": "选择的视频段画面" },
-        "1": { "name": "所选音频", "tooltip": "选择的视频段音频；无音轨时为静音" },
-        "2": { "name": "所选时长", "tooltip": "所选片段时长（秒）" },
-        "3": { "name": "所选帧数", "tooltip": "所选片段帧数" },
-        "4": { "name": "整段画面", "tooltip": "整个视频段画面（未裁剪区间）" },
-        "5": { "name": "整段音频", "tooltip": "整个视频段音频（未裁剪区间）" },
-        "6": { "name": "整段帧数", "tooltip": "整段帧数" },
-        "7": { "name": "起始帧", "tooltip": "所选区间起始帧" },
-        "8": { "name": "结束帧", "tooltip": "所选区间结束帧" }
-      }
+    "codec": {
+     "name": "编码"
     },
-    "LoadAudioRange": {
-      "display_name": "加载音频 (界面选区)",
-      "description": "在节点界面上选择音频区间，输出「选择的音频段」与「整个音频段」",
-      "inputs": {
-        "audio": { "name": "音频", "tooltip": "从 input 目录选择音频或带音轨的视频，也可上传 / 拖入（桌面环境支持绝对路径）" },
-        "start_time": { "name": "起点(秒)", "tooltip": "选择区间起点，单位秒" },
-        "end_time": { "name": "终点(秒)", "tooltip": "选择区间终点；0 表示到音频结尾" },
-        "duration": { "name": "时长(秒)", "tooltip": "选择区间时长；与起点联动" }
-      },
-      "outputs": {
-        "0": { "name": "所选音频", "tooltip": "选择的音频段" },
-        "1": { "name": "整段音频", "tooltip": "整个音频段（未裁剪）" },
-        "2": { "name": "所选时长", "tooltip": "所选片段时长（秒）" },
-        "3": { "name": "整段时长", "tooltip": "整段时长（秒）" }
-      }
+    "bit_depth": {
+     "name": "位深",
+     "tooltip": "auto：sRGB 用 8bit，HDR 用 10bit"
+    },
+    "color_space": {
+     "name": "色彩空间",
+     "tooltip": "描述输入图像的色彩空间：HDR=BT.2020/HLG，HDR PQ=BT.2020/PQ。只设元数据与位深，不做色调映射"
+    },
+    "chroma_subsampling": {
+     "name": "色度采样",
+     "tooltip": "AV1 不支持 422/444 时自动退到 420"
+    },
+    "crf": {
+     "name": "crf",
+     "tooltip": "质量：x264 范围 0-51，AV1 范围 0-63，越小越清晰。ProRes 忽略此值"
+    },
+    "filename_prefix": {
+     "name": "文件名前缀"
+    },
+    "audio": {
+     "name": "音频",
+     "tooltip": "可选：接 GetVideoComponents 的 audio，合流后音画同步"
     }
+   }
+  },
+  "VoiceRefDescription": {
+   "display_name": "音色参考描述",
+   "description": "分析多路参考音频的音色特征，与各自的用途说明拼接为提示词文本（未接入的音频自动跳过；过短报错；超 15s 界面告警）",
+   "inputs": {
+    "output_mode": {
+     "name": "输出模式",
+     "tooltip": "natural description：节点直接输出自然语言音色描述（不识别性别）；DSP acoustic features：仅输出原始 DSP 声学特征数值（F0、共振峰、频谱等），并附说明让 LLM 自行转换为自然语言音色描述（不识别、不推断性别）"
+    },
+    "audio_1": {
+     "name": "音频1",
+     "tooltip": "第 1 路参考音频（接 LoadAudio）"
+    },
+    "text_1": {
+     "name": "说明1",
+     "tooltip": "第 1 路音频的用途说明，与音色描述直接拼接，例如：Audio 1:"
+    },
+    "audio_2": {
+     "name": "音频2",
+     "tooltip": "第 2 路参考音频（不接则跳过）"
+    },
+    "text_2": {
+     "name": "说明2",
+     "tooltip": "第 2 路音频的用途说明"
+    },
+    "audio_3": {
+     "name": "音频3",
+     "tooltip": "第 3 路参考音频（不接则跳过）"
+    },
+    "text_3": {
+     "name": "说明3",
+     "tooltip": "第 3 路音频的用途说明"
+    },
+    "audio_4": {
+     "name": "音频4",
+     "tooltip": "第 4 路参考音频（不接则跳过）"
+    },
+    "text_4": {
+     "name": "说明4",
+     "tooltip": "第 4 路音频的用途说明"
+    },
+    "audio_5": {
+     "name": "音频5",
+     "tooltip": "第 5 路参考音频（不接则跳过）"
+    },
+    "text_5": {
+     "name": "说明5",
+     "tooltip": "第 5 路音频的用途说明"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "音色提示词",
+     "tooltip": "用途说明 + 音色描述（自然语言或 DSP 声学特征，由输出模式决定）"
+    }
+   }
+  },
+  "ResolutionSelectorShortSide": {
+   "display_name": "分辨率选择器·最短边",
+   "description": "按画布比例 + 最短边 + 对齐倍数计算宽高，比百万像素输入更直观",
+   "inputs": {
+    "aspect_ratio": {
+     "name": "画布比例",
+     "tooltip": "画布比例"
+    },
+    "short_side": {
+     "name": "最短边",
+     "tooltip": "最短边的像素值（更直观：768/1080 等）"
+    },
+    "align": {
+     "name": "对齐",
+     "tooltip": "宽高对齐倍数（缺省 64，可改 32/16/8）"
+    },
+    "swap": {
+     "name": "交换宽高",
+     "tooltip": "交换宽高（把竖屏输出成横屏等）"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "宽度"
+    },
+    "1": {
+     "name": "高度"
+    }
+   }
+  },
+  "EasyLoadImage": {
+   "display_name": "加载图像 (None占位)",
+   "description": "增强版 Load Image：支持选择 None 作为占位，输出为 None 而不报错",
+   "inputs": {
+    "image": {
+     "name": "图片",
+     "tooltip": "从 input 目录选择图片；选 [None] 不使用图片 时输出 None（占位）"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "图像",
+     "tooltip": "图片张量；选择 None 时输出 None"
+    },
+    "1": {
+     "name": "遮罩",
+     "tooltip": "遮罩张量；选择 None 时输出 None"
+    }
+   }
+  },
+  "EasyBatchImages": {
+   "display_name": "批量图像 (跳过None)",
+   "description": "增强版 Batch Images：输入端口可动态扩展，None/空输入自动跳过（内置节点会报错）",
+   "inputs": {
+    "image_1": {
+     "name": "图像1",
+     "tooltip": "第 1 路图片；为 None 或空时自动跳过"
+    },
+    "image_2": {
+     "name": "图像2",
+     "tooltip": "第 2 路图片；为 None 或空时自动跳过"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "图像",
+     "tooltip": "合并后的图片批次"
+    }
+   }
+  },
+  "EasyLoadAudio": {
+   "display_name": "加载音频 (None占位)",
+   "description": "增强版 Load Audio：基于内置 LoadAudio 修改，支持选择 None 作为占位，输出为 None 而不报错",
+   "inputs": {
+    "audio": {
+     "name": "音频",
+     "tooltip": "从 input 目录选择音频（含带音轨的视频），或上传；选 [None] 不使用音频 时输出 None（占位）"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "音频",
+     "tooltip": "AUDIO 字典（waveform + sample_rate）；选择 None 时输出 None"
+    }
+   }
+  },
+  "LoadVideoRange": {
+   "display_name": "加载视频 (界面选区)",
+   "description": "在节点界面上选择视频区间（秒/帧可切换，支持画面裁剪与缩放），输出「选择的视频段」与「整个视频段」的画面和音频",
+   "inputs": {
+    "video": {
+     "name": "视频",
+     "tooltip": "从 input 目录选择视频，或上传 / 拖入视频文件（桌面环境支持绝对路径）"
+    },
+    "start_time": {
+     "name": "起点(秒)",
+     "tooltip": "选择区间起点，单位秒（Time 模式）"
+    },
+    "end_time": {
+     "name": "终点(秒)",
+     "tooltip": "选择区间终点；0 表示到视频结尾"
+    },
+    "duration": {
+     "name": "时长(秒)",
+     "tooltip": "选择区间时长；与起点联动"
+    },
+    "start_frame": {
+     "name": "起点(帧)",
+     "tooltip": "选择区间起始帧（Frames 模式）"
+    },
+    "end_frame": {
+     "name": "终点(帧)",
+     "tooltip": "选择区间结束帧；0 表示到视频结尾"
+    },
+    "duration_frames": {
+     "name": "时长(帧)",
+     "tooltip": "选择区间帧数；与起始帧联动"
+    },
+    "resize_method": {
+     "name": "缩放方式",
+     "tooltip": "自定义宽高时采用的缩放方式"
+    },
+    "custom_width": {
+     "name": "宽(0=原始)",
+     "tooltip": "输出宽度；0 表示使用原始宽度"
+    },
+    "custom_height": {
+     "name": "高(0=原始)",
+     "tooltip": "输出高度；0 表示使用原始高度"
+    },
+    "frame_rate": {
+     "name": "帧率",
+     "tooltip": "按该帧率抽取帧"
+    },
+    "display_mode": {
+     "name": "显示模式",
+     "tooltip": "界面显示模式：秒 / 帧（由节点界面上的切换按钮控制）"
+    },
+    "crop_x": {
+     "name": "裁剪X",
+     "tooltip": "画面裁剪区左上角 X（归一化 0~1，由裁剪框控制）"
+    },
+    "crop_y": {
+     "name": "裁剪Y",
+     "tooltip": "画面裁剪区左上角 Y（归一化 0~1，由裁剪框控制）"
+    },
+    "crop_w": {
+     "name": "裁剪宽",
+     "tooltip": "画面裁剪区宽度（归一化 0~1，由裁剪框控制）"
+    },
+    "crop_h": {
+     "name": "裁剪高",
+     "tooltip": "画面裁剪区高度（归一化 0~1，由裁剪框控制）"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "所选画面",
+     "tooltip": "选择的视频段画面"
+    },
+    "1": {
+     "name": "所选音频",
+     "tooltip": "选择的视频段音频；无音轨时为静音"
+    },
+    "2": {
+     "name": "所选时长",
+     "tooltip": "所选片段时长（秒）"
+    },
+    "3": {
+     "name": "所选帧数",
+     "tooltip": "所选片段帧数"
+    },
+    "4": {
+     "name": "整段画面",
+     "tooltip": "整个视频段画面（未裁剪区间）"
+    },
+    "5": {
+     "name": "整段音频",
+     "tooltip": "整个视频段音频（未裁剪区间）"
+    },
+    "6": {
+     "name": "整段帧数",
+     "tooltip": "整段帧数"
+    },
+    "7": {
+     "name": "起始帧",
+     "tooltip": "所选区间起始帧"
+    },
+    "8": {
+     "name": "结束帧",
+     "tooltip": "所选区间结束帧"
+    }
+   }
+  },
+  "LoadAudioRange": {
+   "display_name": "加载音频 (界面选区)",
+   "description": "在节点界面上选择音频区间，输出「选择的音频段」与「整个音频段」",
+   "inputs": {
+    "audio": {
+     "name": "音频",
+     "tooltip": "从 input 目录选择音频或带音轨的视频，也可上传 / 拖入（桌面环境支持绝对路径）"
+    },
+    "start_time": {
+     "name": "起点(秒)",
+     "tooltip": "选择区间起点，单位秒"
+    },
+    "end_time": {
+     "name": "终点(秒)",
+     "tooltip": "选择区间终点；0 表示到音频结尾"
+    },
+    "duration": {
+     "name": "时长(秒)",
+     "tooltip": "选择区间时长；与起点联动"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "所选音频",
+     "tooltip": "选择的音频段"
+    },
+    "1": {
+     "name": "整段音频",
+     "tooltip": "整个音频段（未裁剪）"
+    },
+    "2": {
+     "name": "所选时长",
+     "tooltip": "所选片段时长（秒）"
+    },
+    "3": {
+     "name": "整段时长",
+     "tooltip": "整段时长（秒）"
+    }
+   }
+  },
+  "EasyH3LatentSave": {
+   "display_name": "H3 续接 · 保存本段 latent",
+   "description": "保存本段 H3 AV latent，写到 ComfyUI/output/。默认只存「续接要用的尾部」，建议存 39 帧（12 token，约 8 MB）——取用时按承接帧数从尾部切，设 22 就只读最后 7 枚，设 39 就读满 12 枚，同一份存档两种粒度都能用（实测取 22 与专门存 22 逐位相同）。存 22 会更小（约 4.7 MB），但之后就取不了 39。需要 latent 做别的事时切「整段」。",
+   "inputs": {
+    "latent": {
+     "name": "latent"
+    },
+    "file": {
+     "name": "保存文件名",
+     "tooltip": "相对 output/ 的文件名，如 seg1_pass1.safetensors；每段取不同名字"
+    },
+    "scope": {
+     "name": "保存范围",
+     "tooltip": "Tail only=只存续接要读的尾部（体积不随段长增长，推荐）；Full latent=原样存整段（大，但可复用）"
+    },
+    "tail_frames": {
+     "name": "保存尾部帧数",
+     "tooltip": "存多少帧尾部，合法值 22/39/56…，建议 39（比取用宽一档）。取用时设 22 或 39 都能从这份存档里切"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "latent",
+     "tooltip": "原样透传，接 VAEDecode"
+    },
+    "1": {
+     "name": "文件名",
+     "tooltip": "写成的文件名，可给下一次运行复制"
+    }
+   }
+  },
+  "EasyH3LatentLoad": {
+   "display_name": "H3 续接 · 读取尾部 latent",
+   "description": "按文件名读取上段尾部 latent（先在 input/ 找，再找 output/）。把上一段的 latent 文件放进 ComfyUI/input/ 并在此填文件名即可。",
+   "inputs": {
+    "file": {
+     "name": "文件名",
+     "tooltip": "如 seg1_pass1.safetensors；找不到会报错并列出候选"
+    },
+    "on_missing": {
+     "name": "找不到时",
+     "tooltip": "error：报错；empty：按空处理（链首用法）"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "latent",
+     "tooltip": "接「H3 续接 · 承接上段 latent」的 pre_seg_latent"
+    }
+   }
+  },
+  "EasyH3Continue": {
+   "display_name": "H3 续接 · 上段衔接控制",
+   "description": "三个续接参数：是否续接、上段一采尾部 latent、上段二采尾部 latent。关闭时不读任何文件，两路输出为空标记（本段作为链首）；打开时按文件名读取，分别接一采/二采的承接节点。只填一路也允许——单采工作流（只跑一次采样）只填一采，二采留空则该路自动退化为普通生成。填的是上段产出的 latent 文件（整段存或只存尾部都行），尾部由下游自动截取。",
+   "inputs": {
+    "enabled": {
+     "name": "是否续接",
+     "tooltip": "关=链首普通生成；开=读取上段尾部 latent 拼接到本段开头"
+    },
+    "pass1_file": {
+     "name": "上段一采尾部 latent",
+     "tooltip": "填上段保存的那个文件，如 seg1_pass1.safetensors；续接时自动取尾部，不用自己剪。单采工作流只填这一路"
+    },
+    "pass2_file": {
+     "name": "上段二采尾部 latent",
+     "tooltip": "填上段保存的那个文件，如 seg1_pass2.safetensors；续接时自动取尾部。留空则该路不承接（单采工作流就是这种情况）"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "pass1_latent",
+     "tooltip": "接一采承接节点的 pre_seg_latent"
+    },
+    "1": {
+     "name": "pass2_latent",
+     "tooltip": "接二采承接节点的 pre_seg_latent"
+    },
+    "2": {
+     "name": "enabled",
+     "tooltip": "开关本身，接「裁掉重叠头部」的 enabled（连上后以连线为准）"
+    }
+   }
+  },
+  "EasyH3TrimHead": {
+   "display_name": "H3 续接 · 裁掉重叠头部",
+   "description": "续接时裁掉本段开头的重叠帧（画面+音频），不续接时原样透传。重叠帧数须为 17k+5（22 / 39 / 56…）——H3 的 latent 时间轴按 17 帧切块，整秒值（24 / 48）不在网格上，填了会被向下对齐到最近的合法值并告警。",
+   "inputs": {
+    "images": {
+     "name": "画面"
+    },
+    "audio": {
+     "name": "音频"
+    },
+    "enabled": {
+     "name": "是否裁头",
+     "tooltip": "跟「是否续接」保持一致"
+    },
+    "frames": {
+     "name": "重叠帧数",
+     "tooltip": "重叠帧数：合法值只有 22 / 39 / 56 / 73…（= 17k+5），默认 22（7 token，约 0.92 秒）。必须与承接节点的「承接帧数」完全一致，非合法值会被向下对齐"
+    },
+    "fps": {
+     "name": "帧率",
+     "tooltip": "用于把帧数换算成音频秒数"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "画面",
+     "tooltip": "接 CreateVideo"
+    },
+    "1": {
+     "name": "音频",
+     "tooltip": "接 CreateVideo"
+    }
+   }
+  },
+  "EasyH3LatentCarry": {
+   "display_name": "H3 续接 · 承接上段 latent",
+   "description": "把上段尾部 latent 物理覆写到本段开头，并用 noise_mask 锁住。链首时 pre_seg_latent 是空标记，节点原样透传、不加遮罩，本段等于一次普通生成。taper_steps=0 是整个前缀硬锁；>0（默认 4）时更早的 token 放开自由重生成、末端几枚线性递减到 0 严格锁死（放开远端是为了让上段状态与本段上下文自洽，接缝质量由紧贴新内容的那几枚决定）。音频前缀另走末端羽化（audio_feather，默认 8 tick），让 mask 在解锁处不出现台阶，否则模型会在那里重新起句。跨段分辨率必须完全一致，不做隐式缩放。",
+   "inputs": {
+    "latent": {
+     "name": "本段 latent",
+     "tooltip": "接 H3 采样节点的 latent 输出"
+    },
+    "pre_seg_latent": {
+     "name": "上段尾部 latent",
+     "tooltip": "接「H3 续接 · 上段衔接控制」的 pass1_latent / pass2_latent；链首时为该节点给出的空标记（原样透传）"
+    },
+    "frames": {
+     "name": "承接帧数",
+     "tooltip": "要锁住多少帧，须为 17k+5（22/39/56…）；从存档尾部切，非合法值向下对齐"
+    },
+    "carry_audio": {
+     "name": "音频一起承接",
+     "tooltip": "关掉则音频完全重新生成，但仍会给一路全 1 遮罩"
+    },
+    "mask_shape": {
+     "name": "遮罩形状",
+     "tooltip": "compact 广播省内存 / full 逐元素，语义等价"
+    },
+    "taper_steps": {
+     "name": "视频末端锁死 token 数",
+     "tooltip": "默认 4；0 = 整个前缀硬锁"
+    },
+    "audio_feather": {
+     "name": "音频末端羽化 tick 数",
+     "tooltip": "默认 8（40 tick≈1 秒）；音频在这里淡出到新内容，0 = 整段硬锁，会在解锁处重新起句"
+    }
+   },
+   "outputs": {
+    "0": {
+     "name": "latent",
+     "tooltip": "接采样器 / 二次放大"
+    }
+   }
   }
+ }
 }
