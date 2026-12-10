@@ -61,6 +61,12 @@ def make_latent(t_tokens=7, h=8, w=10, audio_t=20):
     return {"samples": NestedTensor([video, audio])}
 
 
+def graph_with_carry(*frames_list):
+    """构造一份「提交图」，只含承接节点 —— 供裁头/漂移节点自动读取帧数。"""
+    return {f"carry{i}": {"class_type": "EasyH3LatentCarry", "inputs": {"frames": f}}
+            for i, f in enumerate(frames_list)}
+
+
 def expect_raise(exc_type, msg_part):
     class _Ctx:
         def __enter__(self):
@@ -134,7 +140,7 @@ def t_save_wide_then_narrow():
     need = M.video_tokens_for(22)
     assert need == 7
     assert torch.equal(wv[:, :, -need:], v[:, :, -need:]), "从 39 存档里取 22 帧的切片不对"
-    assert M.audio_tokens_for(22) == 37
+    assert M.audio_tokens_for(22) == 37, "22 帧 = 36.67 tick → 37（floor 到 36 实测没能消掉多余音节，见 audio_tokens_for 注释）"
     assert torch.equal(wa[..., -37:], a[..., -37:])
 
     # 「存 22」得到的文件，内容应与「存 39 再取尾部 22」完全一致
@@ -158,8 +164,9 @@ def t_token_math():
     assert M.align_tail_frames(39) == 39
     assert M.video_tokens_for(22) == 7
     assert M.video_tokens_for(39) == 12
-    assert M.audio_tokens_for(22) == 37
+    assert M.audio_tokens_for(22) == 37, "22 帧 = 36.67 tick → 37（floor 到 36 实测没能消掉多余音节，见 audio_tokens_for 注释）"
     assert M.audio_tokens_for(39) == 65
+    assert M.audio_tokens_for(56) == 93, "56 帧 = 93.33 tick → 93"
     # 重叠帧数走「向下对齐」：必须与承接侧 while n % 17 != 5 完全一致
     assert M.align_overlap_frames(22) == 22
     assert M.align_overlap_frames(24) == 22, "整秒值 24 不在 17k+5 上，应落到 22"
@@ -240,7 +247,7 @@ def t_bad_structure_rejected():
 def t_trim_head_off_passthrough():
     images = torch.rand(30, 8, 10, 3)
     audio = {"waveform": torch.randn(1, 2, 24000 * 2), "sample_rate": 24000}
-    out_i, out_a = M.EasyH3TrimHead().run(images, audio, False, 22, 24)
+    out_i, out_a = M.EasyH3TrimHead().run(images, audio, False, 24)
     assert out_i.shape[0] == 30 and out_a is audio
 
 
@@ -248,7 +255,7 @@ def t_trim_head_on():
     images = torch.rand(30, 8, 10, 3)
     sr = 24000
     audio = {"waveform": torch.randn(1, 2, sr * 2), "sample_rate": sr}
-    out_i, out_a = M.EasyH3TrimHead().run(images, audio, True, 22, 24)
+    out_i, out_a = M.EasyH3TrimHead().run(images, audio, True, 24, graph_with_carry(22))
     assert out_i.shape[0] == 8, f"应当裁掉 22 帧，实际 {out_i.shape}"
     expect = int(round(22 / 24.0 * sr))
     assert out_a["waveform"].shape[-1] == sr * 2 - expect, out_a["waveform"].shape
@@ -259,15 +266,15 @@ def t_trim_head_too_short_errors():
     images = torch.rand(10, 8, 10, 3)
     audio = {"waveform": torch.randn(1, 2, 1000), "sample_rate": 24000}
     with expect_raise(ValueError, "不足以裁掉"):
-        M.EasyH3TrimHead().run(images, audio, True, 22, 24)
+        M.EasyH3TrimHead().run(images, audio, True, 24, graph_with_carry(22))
 
 
 def t_trim_head_aligns_illegal():
-    """填 24（整秒）时必须按 22 裁 —— 承接侧锁的是 22 帧，多裁就重复。"""
+    """承接节点填 24（整秒）时必须按 22 裁 —— 合法段长是 17k+5，24 会被向下对齐。"""
     images = torch.rand(40, 8, 10, 3)
     sr = 24000
     audio = {"waveform": torch.randn(1, 2, sr * 2), "sample_rate": sr}
-    out_i, out_a = M.EasyH3TrimHead().run(images, audio, True, 24, 24)
+    out_i, out_a = M.EasyH3TrimHead().run(images, audio, True, 24, graph_with_carry(24))
     assert out_i.shape[0] == 40 - 22, f"24 应被向下对齐成 22，实际裁到 {out_i.shape}"
     expect = int(round(22 / 24.0 * sr))
     assert out_a["waveform"].shape[-1] == sr * 2 - expect, out_a["waveform"].shape
@@ -385,8 +392,145 @@ def t_carry_errors():
         M.EasyH3LatentCarry().run(short, src, 22)
 
 
+def t_drift_off_passthrough():
+    lat = make_latent(22, 8, 10, 80)
+    out, report = M.EasyH3DriftAnchor().run(lat, 0.0)
+    assert out is lat, "strength=0 必须原样透传同一个对象"
+    assert "_easy_anchor" not in out, "关闭时不该凭空产生锚点"
+    assert "关" in report
+
+
+def t_drift_establishes_then_corrects():
+    """链首建锚点且不校正；第二段只拉回新 token，承接的 7 枚逐位不动。"""
+    first = make_latent(22, 8, 10, 80)
+    v0 = first["samples"].tensors[0].clone()
+    out1, rep1 = M.EasyH3DriftAnchor().run(first, 0.5)
+    assert "锚点建立" in rep1, rep1
+    anchor = out1["_easy_anchor"]
+    assert anchor[0].numel() == 24
+    assert torch.equal(out1["samples"].tensors[0], v0), "链首不能改动本段 latent"
+
+    second = make_latent(22, 8, 10, 80)
+    v1 = second["samples"].tensors[0]
+    v1 += 3.0  # 模拟逐段漂移：整体偏亮
+    carried = v1[:, :, :7].clone()
+    out2, rep2 = M.EasyH3DriftAnchor().run(
+        second, 0.5, True, 3, {"samples": None, "_easy_anchor": anchor}, prompt=graph_with_carry(22)
+    )
+    v2 = out2["samples"].tensors[0]
+    assert "漂移校正" in rep2, rep2
+    assert torch.equal(v2[:, :, :7], carried), "承接的 7 枚必须逐位不变，否则接缝会移动"
+
+    d = [(v2[:, :, k] - v1[:, :, k]).float().mean().item() for k in (7, 8, 9, 10)]
+    assert abs(d[0]) < abs(d[1]) < abs(d[2]), f"渐变应逐枚增强：{d}"
+    assert abs(d[2] - d[3]) < 1e-3, f"渐变结束后应达到全强度：{d}"
+    before = v1[:, :, 7:].float().mean().item()
+    after = v2[:, :, 7:].float().mean().item()
+    assert abs(after) < abs(before), f"应朝锚点（均值 0）拉回：{before:.3f} → {after:.3f}"
+
+
+def t_drift_carry_frames_same_as_carry_node():
+    """漂移校正的 carry_frames 必须与承接节点**同口径**（向下对齐），否则会动到接缝。
+
+    31 是典型分叉点：承接侧 `align_overlap_frames(31)` → 22 帧（7 token）；
+    四舍五入的 `align_tail_frames(31)` → 39 帧（12 token）。若漂移节点误用后者，
+    第 8~12 枚「被锁住」的 token 会被拉向锚点，接缝就跟着移了。
+    """
+    assert M.align_overlap_frames(31) == 22
+    assert M.align_tail_frames(31) == 39, "两者必须在此分叉，否则本测试失去意义"
+    for f in (22, 39, 56):
+        assert M.align_overlap_frames(f) == f, f"{f} 本身合法，不该被改"
+
+    first = make_latent(39, 8, 10, 80)
+    out1, _ = M.EasyH3DriftAnchor().run(first, 0.5)
+    anchor = out1["_easy_anchor"]
+
+    second = make_latent(39, 8, 10, 80)
+    second["samples"].tensors[0] += 3.0
+    carried = second["samples"].tensors[0][:, :, :7].clone()
+    _, rep = M.EasyH3DriftAnchor().run(
+        second, 0.5, True, 0, {"samples": None, "_easy_anchor": anchor}, prompt=graph_with_carry(31)
+    )
+    assert "（22 帧）" in rep, f"31 应向下对齐成 22 帧，报告须显示对齐后的值：{rep}"
+    assert "跳过承接 7 token" in rep, f"应对齐到承接侧锁的 7 枚：{rep}"
+    assert torch.equal(second["samples"].tensors[0][:, :, :7], carried), \
+        "承接的 7 枚仍须逐位不变"
+
+    # 帧数只该有一个输入：Carry.frames。另两个节点不能再暴露帧数参数，否则又是三处手工同步
+    assert M.DEFAULT_CARRY_FRAMES == 22
+    carry_req = M.EasyH3LatentCarry.INPUT_TYPES()["required"]
+    trim_req = M.EasyH3TrimHead.INPUT_TYPES()["required"]
+    drift_req = M.EasyH3DriftAnchor.INPUT_TYPES()["required"]
+    assert "frames" in carry_req, "承接节点是唯一输入源"
+    assert "frames" not in trim_req, "裁头不该再有帧数输入（自动跟随）"
+    assert "carry_frames" not in drift_req, "漂移不该再有帧数输入（自动跟随）"
+    for cls in (M.EasyH3TrimHead, M.EasyH3DriftAnchor):
+        assert cls.INPUT_TYPES().get("hidden", {}).get("prompt") == "PROMPT", \
+            f"{cls.__name__} 必须声明 hidden PROMPT 才能读到承接节点"
+
+
+def t_carry_frames_single_source():
+    """帧数只有一个来源：TrimHead / DriftAnchor 运行时读图里的 Carry，忽略自己那份。"""
+    def graph(*frames_list):
+        return {str(i): {"class_type": "EasyH3LatentCarry", "inputs": {"frames": f}}
+                for i, f in enumerate(frames_list)}
+
+    assert M.resolve_carry_frames(graph(39), 22) == 39, "应以图里的值为准，而不是自己填的"
+    assert M.resolve_carry_frames(graph(22, 22), 39) == 22, "一采/二采同值时取它"
+    assert M.resolve_carry_frames(graph(31), 22) == 22, "非合法值按承接侧规则向下对齐"
+    assert M.resolve_carry_frames({}, 22) == 22, "图里无承接节点 → 兜底"
+    assert M.resolve_carry_frames(None, 22) == 22, "单独跑子图（无 prompt）→ 兜底"
+    assert M.resolve_carry_frames({}, 0) == 0, "兜底 0 = 不承接"
+    with expect_raise(ValueError, "不一致"):
+        M.resolve_carry_frames(graph(22, 39), 22)
+
+    # TrimHead：enabled 时按图里的 39 裁，而不是自己填的 22
+    imgs = torch.zeros(60, 4, 4, 3)
+    aud = {"waveform": torch.zeros(1, 2, 48000), "sample_rate": 24000}
+    kept, trimmed = M.EasyH3TrimHead().run(imgs, aud, True, 24, graph(39))
+    assert int(kept.shape[0]) == 21, f"60 帧应按图里的 39 裁，剩 21，实际 {kept.shape[0]}"
+    assert int(trimmed["waveform"].shape[-1]) == 48000 - 39000, "音频偏移应按 39 帧换算"
+
+    # 图里没有 Carry → 宁可不动，也不误裁
+    kept2, aud2 = M.EasyH3TrimHead().run(imgs, aud, True, 24, {})
+    assert int(kept2.shape[0]) == 60, f"找不到承接节点时不该裁，实际剩 {kept2.shape[0]}"
+    assert aud2 is aud, "画面不裁时音频也不该动"
+
+    # DriftAnchor：图里有 22 → 跳过 7 token
+    first = make_latent(39, 8, 10, 80)
+    out1, _ = M.EasyH3DriftAnchor().run(first, 0.5)
+    anchor = out1["_easy_anchor"]
+    second = make_latent(39, 8, 10, 80)
+    second["samples"].tensors[0] += 3.0
+    carried = second["samples"].tensors[0][:, :, :7].clone()
+    _, rep = M.EasyH3DriftAnchor().run(
+        second, 0.5, True, 0, {"samples": None, "_easy_anchor": anchor}, prompt=graph(22)
+    )
+    assert "跳过承接 7 token（22 帧）" in rep, rep
+    assert torch.equal(second["samples"].tensors[0][:, :, :7], carried), "承接的 7 枚仍须逐位不变"
+
+
+def t_drift_anchor_roundtrip():
+    """锚点必须随 latent 文件落盘，否则「一次跑一段」的闭环会断。"""
+    lat = make_latent(22, 8, 10, 80)
+    out, _ = M.EasyH3DriftAnchor().run(lat, 0.5)
+    anchor = out["_easy_anchor"]
+    M.EasyH3LatentSave().run(out, "with_anchor.safetensors", M.SCOPE_TAIL, 22)
+    (back,) = M.EasyH3LatentLoad().run("with_anchor.safetensors", "error")
+    assert "_easy_anchor" in back, "锚点必须跟着文件一起存"
+    m, s = back["_easy_anchor"]
+    assert torch.allclose(m, anchor[0], atol=1e-6), "锚点 mean 读回不一致"
+    assert torch.allclose(s, anchor[1], atol=1e-6), "锚点 std 读回不一致"
+
+    # 不带锚点的老文件，读出来不能凭空多一个
+    M.EasyH3LatentSave().run(make_latent(22, 8, 10, 80), "no_anchor.safetensors", M.SCOPE_TAIL, 22)
+    (plain,) = M.EasyH3LatentLoad().run("no_anchor.safetensors", "error")
+    assert "_easy_anchor" not in plain, "无锚点文件不该被塞进锚点"
+
+
 def t_registry_and_locales():
-    for k in ("EasyH3LatentSave", "EasyH3LatentLoad", "EasyH3Continue", "EasyH3TrimHead", "EasyH3LatentCarry"):
+    for k in ("EasyH3LatentSave", "EasyH3LatentLoad", "EasyH3Continue", "EasyH3TrimHead",
+              "EasyH3LatentCarry", "EasyH3DriftAnchor"):
         assert k in M.NODE_CLASS_MAPPINGS, k
         assert k in M.NODE_DISPLAY_NAME_MAPPINGS, k
         cls = M.NODE_CLASS_MAPPINGS[k]
@@ -395,7 +539,7 @@ def t_registry_and_locales():
 
     # 保存节点是链路终点：必须是输出节点，否则 /prompt 直接 400 prompt_no_outputs
     assert M.NODE_CLASS_MAPPINGS["EasyH3LatentSave"].OUTPUT_NODE is True
-    for k in ("EasyH3LatentLoad", "EasyH3Continue", "EasyH3TrimHead"):
+    for k in ("EasyH3LatentLoad", "EasyH3Continue", "EasyH3TrimHead", "EasyH3DriftAnchor"):
         assert not getattr(M.NODE_CLASS_MAPPINGS[k], "OUTPUT_NODE", False), k
 
     import json
@@ -440,6 +584,11 @@ def main():
         t_carry_audio_feather_math,
         t_carry_full_mask_and_math,
         t_carry_errors,
+        t_drift_off_passthrough,
+        t_drift_establishes_then_corrects,
+        t_drift_carry_frames_same_as_carry_node,
+        t_carry_frames_single_source,
+        t_drift_anchor_roundtrip,
         t_registry_and_locales,
         t_mmap_released,  # 会清空 seg1_low，放最后
     ]

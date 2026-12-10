@@ -1,8 +1,8 @@
 {
   "id": "0768d5c2-0e1f-41de-8a6d-7ed866714230",
   "revision": 0,
-  "last_node_id": 384,
-  "last_link_id": 392,
+  "last_node_id": 386,
+  "last_link_id": 398,
   "nodes": [
     {
       "id": 3,
@@ -1073,8 +1073,7 @@
           "links": [
             336,
             358,
-            372,
-            392
+            372
           ]
         }
       ],
@@ -2111,7 +2110,7 @@
           "name": "denoised_output",
           "type": "LATENT",
           "links": [
-            378
+            393
           ]
         }
       ],
@@ -2504,7 +2503,7 @@
           "name": "output",
           "type": "LATENT",
           "links": [
-            370
+            396
           ]
         },
         {
@@ -2545,7 +2544,7 @@
           "label": "latent",
           "name": "latent",
           "type": "LATENT",
-          "link": 378
+          "link": 394
         },
         {
           "label": "file",
@@ -2606,7 +2605,7 @@
           "label": "latent",
           "name": "latent",
           "type": "LATENT",
-          "link": 370
+          "link": 397
         },
         {
           "label": "file",
@@ -3069,7 +3068,8 @@
           "name": "pass1_latent",
           "type": "LATENT",
           "links": [
-            385
+            385,
+            395
           ],
           "slot_index": 0
         },
@@ -3077,7 +3077,8 @@
           "name": "pass2_latent",
           "type": "LATENT",
           "links": [
-            386
+            386,
+            398
           ],
           "slot_index": 1
         },
@@ -3143,15 +3144,6 @@
           "link": 387
         },
         {
-          "label": "frames",
-          "name": "frames",
-          "type": "INT",
-          "widget": {
-            "name": "frames"
-          },
-          "link": 392
-        },
-        {
           "label": "fps",
           "name": "fps",
           "type": "INT",
@@ -3185,10 +3177,129 @@
       },
       "widgets_values": [
         false,
-        22,
         24
       ],
       "title": "裁掉重叠头部（跟随续接开关）"
+    },
+    {
+      "id": 385,
+      "type": "EasyH3DriftAnchor",
+      "pos": [
+        2700,
+        900
+      ],
+      "size": [
+        300,
+        190
+      ],
+      "flags": {},
+      "order": 34,
+      "mode": 0,
+      "inputs": [
+        {
+          "label": "latent",
+          "name": "latent",
+          "type": "LATENT",
+          "link": 393
+        },
+        {
+          "label": "anchor_latent",
+          "name": "anchor_latent",
+          "type": "LATENT",
+          "link": 395
+        }
+      ],
+      "outputs": [
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "links": [
+            394
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "report",
+          "type": "STRING",
+          "links": [],
+          "slot_index": 1
+        }
+      ],
+      "title": "漂移校正·一采（低清）",
+      "properties": {
+        "Node name for S&R": "EasyH3DriftAnchor",
+        "cnr_id": "comfyui-easy-ui"
+      },
+      "widgets_values": [
+        0.35,
+        true,
+        3
+      ],
+      "widgets_values_named": {
+        "strength": 0.35,
+        "lock_first": true,
+        "ramp_tokens": 3
+      }
+    },
+    {
+      "id": 386,
+      "type": "EasyH3DriftAnchor",
+      "pos": [
+        2740,
+        1100
+      ],
+      "size": [
+        300,
+        190
+      ],
+      "flags": {},
+      "order": 35,
+      "mode": 0,
+      "inputs": [
+        {
+          "label": "latent",
+          "name": "latent",
+          "type": "LATENT",
+          "link": 396
+        },
+        {
+          "label": "anchor_latent",
+          "name": "anchor_latent",
+          "type": "LATENT",
+          "link": 398
+        }
+      ],
+      "outputs": [
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "links": [
+            397
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "report",
+          "type": "STRING",
+          "links": [],
+          "slot_index": 1
+        }
+      ],
+      "title": "漂移校正·二采（高清）",
+      "properties": {
+        "Node name for S&R": "EasyH3DriftAnchor",
+        "cnr_id": "comfyui-easy-ui"
+      },
+      "widgets_values": [
+        0.35,
+        true,
+        3
+      ],
+      "widgets_values_named": {
+        "strength": 0.35,
+        "lock_first": true,
+        "ramp_tokens": 3
+      }
     }
   ],
   "links": [
@@ -3489,14 +3600,6 @@
       "LATENT"
     ],
     [
-      370,
-      247,
-      0,
-      249,
-      0,
-      "LATENT"
-    ],
-    [
       371,
       244,
       0,
@@ -3550,14 +3653,6 @@
       0,
       247,
       4,
-      "LATENT"
-    ],
-    [
-      378,
-      241,
-      1,
-      248,
-      0,
       "LATENT"
     ],
     [
@@ -3665,12 +3760,52 @@
       "AUDIO"
     ],
     [
-      392,
-      201,
+      393,
+      241,
+      1,
+      385,
       0,
-      384,
-      3,
-      "INT"
+      "LATENT"
+    ],
+    [
+      394,
+      385,
+      0,
+      248,
+      0,
+      "LATENT"
+    ],
+    [
+      395,
+      383,
+      0,
+      385,
+      1,
+      "LATENT"
+    ],
+    [
+      396,
+      247,
+      0,
+      386,
+      0,
+      "LATENT"
+    ],
+    [
+      397,
+      386,
+      0,
+      249,
+      0,
+      "LATENT"
+    ],
+    [
+      398,
+      383,
+      1,
+      386,
+      1,
+      "LATENT"
     ]
   ],
   "groups": [

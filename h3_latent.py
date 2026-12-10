@@ -39,6 +39,10 @@ CATEGORY = "AIGC/音视频"
 # safetensors 里两路张量的键名（按名字取，不依赖写入顺序）
 TENSOR_VIDEO = "video"
 TENSOR_AUDIO = "audio"
+# 漂移锚点（可选）：视频 latent 的逐通道 mean / std，各 24 个 float。
+# 只在挂了「H3 续接 · 漂移校正」时才会写进文件；老文件没有这两项，读取侧自动跳过。
+TENSOR_ANCHOR_MEAN = "anchor_mean"
+TENSOR_ANCHOR_STD = "anchor_std"
 
 # 元数据格式标识：只用于追溯，不匹配也只告警（老文件可能是 ylstudio 写的）
 META_FORMAT = "easyui-h3-latent/1"
@@ -49,6 +53,14 @@ LATENT_TO_PIXELS = 16
 # H3 合法段长相位：帧数必须满足 17k + 5（VAE 的 clip_length = 17，块间丢 3 帧）
 GUIDE_FRAME_MOD = 17
 GUIDE_FRAME_BASE = 5
+
+# ── 承接帧数的统一默认值（唯一来源，别在节点里再写裸 22）──────────────────
+# 四个节点必须同值，否则接缝会错位：
+#   Carry.frames / TrimHead.frames / DriftAnchor.carry_frames  → 本段开头锁住并裁掉的帧数
+#   Save.tail_frames                                           → 存档切多少帧（可比承接更宽）
+# 它们之间**没有自动联动**：改了其中一个，另外两个必须手工同步。
+DEFAULT_CARRY_FRAMES = 22   # 7 枚 video token ≈ 0.92 s @24fps
+DEFAULT_SAVE_TAIL_FRAMES = 39  # 12 token：够宽，取用时按 Carry.frames 从尾部切
 
 # 保存范围：只存续接要用的尾部（默认）/ 存整段。
 # 取值直接进下拉框，用英文以免中文在窄下拉里被截断（界面上仍可通过 locales 说明含义）。
@@ -107,8 +119,80 @@ def video_tokens_for(frames: int) -> int:
 
 
 def audio_tokens_for(frames: int) -> int:
-    # 音频 40 tick/s：22 帧 → round(22/24*40) = 37
-    return max(1, round(align_tail_frames(frames) / 24 * 40))
+    """音频 tick 数：40 tick/s，四舍五入（22 帧 → 37）。
+
+    ⚠ 2026-12-09 实测：曾把这里改成 floor（22 帧 → 36），理由是「解锁台阶落在
+    裁线之前就会被裁掉」。**实测证伪**——同一分镜同一种子跑出来，floor + 关闭羽化
+    的开头 0–0.12 s 峰值 0.198（f0 372 Hz），和改之前的「多余音节」一模一样；
+    37 + 羽化 8 那一版开头峰值只有 0.035。
+
+    原因：音节不是「台阶」本身，而是模型在解锁处**重新起句**；起句点会跟着解锁点
+    一起前移，裁掉台阶不等于裁掉音节。真正起作用的是 `audio_feather`——它让紧贴
+    边界的最后几枚 tick 以分数权重参与去噪，模型接手时看到的是连续音频而不是一堵
+    冻结的墙，于是不会重新起句。
+
+    所以这里保持 round（与已验证的 37 + feather 8 组合一致），不要再改成 floor。
+    """
+    return max(1, round(align_tail_frames(frames) / 24.0 * 40.0))
+
+
+def _align_or_zero(n) -> int:
+    n = int(n)
+    return align_overlap_frames(n) if n > 0 else 0
+
+
+def resolve_carry_frames(prompt, fallback=DEFAULT_CARRY_FRAMES) -> int:
+    """从本次提交的图里读「承接上段 latent」的 frames —— 让承接帧数只有**一个输入源**。
+
+    三个节点的帧数必须**严格相等**，否则接缝会重复或缺失：
+
+    - `EasyH3LatentCarry.frames`：锁住开头多少帧
+    - `EasyH3TrimHead.frames`：裁掉开头多少帧（必须等于锁住的，否则重复/缺帧）
+    - `EasyH3DriftAnchor.carry_frames`：漂移校正跳过多少帧（小于锁住的会动到接缝）
+
+    手工在三处同步迟早会漏，所以后两个不再各信自己那份，而是直接读图里的 Carry。
+    自己填的值只在「读不到」时兜底（单独跑子图、本段没接 Carry）。
+
+    ComfyUI 没有全局变量，但每次执行的 `prompt` 就是完整节点表（通过 hidden 输入
+    `PROMPT` 传进来），按 `class_type` 找即可：
+
+    - 找到且唯一 → 用它的值（按与承接侧相同的规则向下对齐）
+    - 找不到 → 用 `fallback`（0 表示本段不承接）
+    - 找到多个但值不一致 → **报错**，不猜
+    """
+    def _fallback() -> int:
+        return _align_or_zero(fallback)
+
+    if not isinstance(prompt, dict):
+        return _fallback()
+
+    values = set()
+    for node in prompt.values():
+        if not isinstance(node, dict) or node.get("class_type") != "EasyH3LatentCarry":
+            continue
+        raw = (node.get("inputs") or {}).get("frames")
+        if isinstance(raw, bool):
+            continue
+        if isinstance(raw, (int, float)):
+            values.add(int(raw))
+        # list 形式 = 该参数被转成了连线输入，值在别的节点里，这里读不到 → 走兜底
+
+    if not values:
+        return _fallback()
+    if len(values) > 1:
+        raise ValueError(
+            f"[easy-ui] 图里有多个「承接上段 latent」节点，且 frames 不一致：{sorted(values)}。"
+            "一采/二采的承接帧数必须相同（否则裁头与锁帧对不上），请先统一。"
+        )
+
+    n = values.pop()
+    aligned = _align_or_zero(n)
+    if aligned != n:
+        logging.warning(
+            "[easy-ui] 图里的承接帧数 %d 不是合法段长（须满足 17k+5：22/39/56…），"
+            "已向下对齐为 %d", n, aligned,
+        )
+    return aligned
 
 
 # 每枚 video token 覆盖的帧数（周期 5 枚 = 17 帧）；优先取内核常量
@@ -144,7 +228,9 @@ def tail_frame_span(tokens: int, total_tokens: int) -> int:
 
 # 视频前缀末端 taper 到 0 的默认 token 数（0 = 整个前缀硬锁）
 DEFAULT_TAPER_STEPS = 4
-# 音频前缀末端淡出到 1.0 的默认 tick 数（40 tick ≈ 1 秒；0 = 整段硬锁）
+# 音频前缀末端淡出到 1.0 的默认 tick 数（40 tick ≈ 1 秒；0 = 整段硬锁）。
+# 8 是实测消掉「解锁处多一个短音节」的唯一有效手段：2026-12-09 的对照里，
+# 37+8 开头峰值 0.035，而 36+0 是 0.198。别关。
 DEFAULT_AUDIO_FEATHER = 8
 # noise_mask 形状档位：compact（广播省内存）/ full（逐元素对齐）
 MASK_SHAPES = ["compact", "full"]
@@ -346,7 +432,7 @@ class EasyH3LatentSave:
                 "latent": ("LATENT",),
                 "file": ("STRING", {"default": "seg_latent_pass1.safetensors"}),
                 "scope": (SCOPE_CHOICES, {"default": SCOPE_TAIL}),
-                "tail_frames": ("INT", {"default": 39, "min": 5, "max": 4096, "step": 1,
+                "tail_frames": ("INT", {"default": DEFAULT_SAVE_TAIL_FRAMES, "min": 5, "max": 4096, "step": 1,
                                         "tooltip": "存多少帧的尾部，建议 39（17k+5）。存的可以比取用的宽："
                                                    "取用时按承接帧数从尾部切，22/39 都能从一份 39 存档里取"}),
             },
@@ -366,7 +452,7 @@ class EasyH3LatentSave:
         """有文件系统副作用，必须永不缓存（否则同名覆盖时第二次执行不会真正重写）。"""
         return float("NaN")
 
-    def run(self, latent, file, scope=SCOPE_TAIL, tail_frames=22):  # noqa: A002 - 字段名由协议固定
+    def run(self, latent, file, scope=SCOPE_TAIL, tail_frames=DEFAULT_SAVE_TAIL_FRAMES):  # noqa: A002 - 字段名由协议固定
         try:
             import safetensors.torch as st
         except Exception as exc:  # pragma: no cover
@@ -413,14 +499,21 @@ class EasyH3LatentSave:
             "pixel_h": str(int(video.shape[3]) * LATENT_TO_PIXELS),
             "pixel_w": str(int(video.shape[4]) * LATENT_TO_PIXELS),
         }
-        st.save_file(
-            {
-                TENSOR_VIDEO: video.detach().to("cpu").contiguous(),
-                TENSOR_AUDIO: audio.detach().to("cpu").contiguous(),
-            },
-            full,
-            metadata=metadata,
-        )
+        blobs = {
+            TENSOR_VIDEO: video.detach().to("cpu").contiguous(),
+            TENSOR_AUDIO: audio.detach().to("cpu").contiguous(),
+        }
+        # 漂移锚点：上游「漂移校正」节点会把它塞在 latent dict 的 `_easy_anchor` 里。
+        # 必须一并落盘，否则「一次跑一段」的链每段都从自己的分布重新立锚点，
+        # 校正就退化成「跟自己比」，闭环断掉。
+        anchor = latent.get("_easy_anchor") if isinstance(latent, dict) else None
+        anchor_note = ""
+        if isinstance(anchor, (tuple, list)) and len(anchor) == 2:
+            blobs[TENSOR_ANCHOR_MEAN] = anchor[0].detach().to("cpu").float().contiguous()
+            blobs[TENSOR_ANCHOR_STD] = anchor[1].detach().to("cpu").float().contiguous()
+            metadata["drift_anchor"] = "1"
+            anchor_note = f" ｜ 锚点 {int(anchor[0].numel())} 通道"
+        st.save_file(blobs, full, metadata=metadata)
         scope_label = (
             f"仅尾部 {align_tail_frames(tail_frames)} 帧（{tokens} token，原段 {src_video_shape}）"
             if meta_scope == "tail"
@@ -428,7 +521,7 @@ class EasyH3LatentSave:
         )
         size_mb = os.path.getsize(full) / 1048576
         logging.info(
-            "[easy-ui] EasyH3LatentSave 已落盘 %s ｜ %s ｜ video=%s audio=%s ｜ %sx%s ｜ %.2f MB",
+            "[easy-ui] EasyH3LatentSave 已落盘 %s ｜ %s ｜ video=%s audio=%s ｜ %sx%s ｜ %.2f MB%s",
             full,
             scope_label,
             metadata["video_shape"],
@@ -436,6 +529,7 @@ class EasyH3LatentSave:
             metadata["pixel_w"],
             metadata["pixel_h"],
             size_mb,
+            anchor_note,
         )
         # 透传（不含 noise_mask：上游 mask 若带到下游会让下一段条件错乱）
         rel = str(file).replace("\\", "/").strip("/")
@@ -532,6 +626,10 @@ def load_latent_checked(file: str, on_missing: str, node: str):
     # 在 ComfyUI 侧表现为上传 500，且只有重启才能恢复（2026-09-22 实测症状）。
     video = video.clone()
     audio = audio.clone()
+    # 漂移锚点（可选）：带上它下游「漂移校正」才知道该向哪段分布靠。必须在 del blobs 之前取。
+    anchor = None
+    if TENSOR_ANCHOR_MEAN in blobs and TENSOR_ANCHOR_STD in blobs:
+        anchor = (blobs[TENSOR_ANCHOR_MEAN].clone().float(), blobs[TENSOR_ANCHOR_STD].clone().float())
     del blobs
 
     # 顺手读出 scope：日志里能一眼区分「尾部切片」与「整段」，排查时省一次翻 metadata
@@ -543,6 +641,8 @@ def load_latent_checked(file: str, on_missing: str, node: str):
             scope_note = f"尾部 {meta.get('tail_frames', '?')} 帧"
     except Exception:
         pass
+    if anchor is not None:
+        scope_note += f" ｜ 带漂移锚点（{int(anchor[0].numel())} 通道）"
 
     logging.info(
         "[easy-ui] %s 读入 %s ｜ 实际路径=%s ｜ video=%s audio=%s ｜ %s ｜ %.2f MB ｜ 已脱离 mmap",
@@ -554,7 +654,10 @@ def load_latent_checked(file: str, on_missing: str, node: str):
         scope_note,
         os.path.getsize(full) / 1048576,
     )
-    return {"samples": NestedTensor([video, audio])}
+    out = {"samples": NestedTensor([video, audio])}
+    if anchor is not None:
+        out["_easy_anchor"] = anchor
+    return out
 
 
 # ============================================================
@@ -669,31 +772,31 @@ class EasyH3TrimHead:
                 "images": ("IMAGE",),
                 "audio": ("AUDIO",),
                 "enabled": ("BOOLEAN", {"default": False, "label_on": "续接（裁头）", "label_off": "链首（不裁）"}),
-                "frames": ("INT", {"default": 22, "min": 0, "max": 4096, "tooltip": "重叠帧数，须为 17k+5（22/39/56…），与续接引导帧数一致；非合法值会被向下对齐"}),
-                "fps": ("INT", {"default": 24, "min": 1, "max": 240}),
+                "fps": ("INT", {"default": 24, "min": 1, "max": 240,
+                                "tooltip": "成片帧率，用来把裁掉的帧数换算成音频采样点"}),
             },
+            "hidden": {"prompt": "PROMPT"},
         }
 
     RETURN_TYPES = ("IMAGE", "AUDIO")
     RETURN_NAMES = ("images", "audio")
     FUNCTION = "run"
     CATEGORY = CATEGORY
-    DESCRIPTION = "续接时裁掉开头重叠帧（画面+音频），不续接时原样透传。"
+    DESCRIPTION = "续接时裁掉开头重叠帧（画面+音频），不续接时原样透传。帧数自动跟随承接节点。"
 
-    def run(self, images, audio, enabled=False, frames=22, fps=24):
-        if not enabled or int(frames) <= 0:
+    def run(self, images, audio, enabled=False, fps=24, prompt=None):
+        if not enabled:
             return (images, audio)
 
-        n = int(frames)
-        aligned = align_overlap_frames(n)
-        if aligned != n:
+        # 帧数只有一个来源：本图里的「承接上段 latent」。没有它就不裁——宁可不动，也不误裁。
+        n = resolve_carry_frames(prompt, 0)
+        if n <= 0:
             logging.warning(
-                "[easy-ui] EasyH3TrimHead：重叠帧数 %d 不是合法段长（须满足 17k+5：22/39/56…），"
-                "已向下对齐为 %d —— 与承接侧锁定的帧数保持一致，否则接缝会重复/缺帧",
-                n,
-                aligned,
+                "[easy-ui] EasyH3TrimHead：本图里找不到「承接上段 latent」，无法确定该裁多少帧 → 不裁。"
+                "若本段确实续接了，请检查承接节点是否被 bypass。"
             )
-        n = aligned
+            return (images, audio)
+        logging.info("[easy-ui] EasyH3TrimHead：裁头帧数取自本图承接节点 = %d", n)
         total = int(images.shape[0])
         if total <= n:
             raise ValueError(
@@ -731,6 +834,171 @@ class EasyH3TrimHead:
             sr,
         )
         return (kept, trimmed)
+
+
+# ============================================================
+# 5. 闭环漂移校正
+# ============================================================
+#
+# 潜空间续接是自回归的：每段都从噪声起步，只有上一段的 7 枚 token 被钉住。
+# 每过一次采样器，画面分布都会朝模型均值滑一点，亮度/饱和度/对比度逐段累积漂移
+# ——这就是「段数越多画面越脏」。像素级调色救不了，因为漂移过的 latent 仍会原样
+# 传给下一段。
+#
+# 做法是在 latent 里形成反馈：第 1 段采样后记录视频 latent 的逐通道 mean/std 作锚点，
+# 之后每段只把**新生成的 token**向锚点做仿射校正；被承接的 7 枚逐位不动（接缝不受
+# 影响），紧接着再做几枚渐变避免统计突变。校正后的结果连同锚点一起落盘，所以
+# 「一次跑一段」的链也在闭环里。
+
+# 锚点校正强度默认值（与 lanxi 的 drift_anchor 默认一致）
+DEFAULT_DRIFT_STRENGTH = 0.35
+# 跳过承接 token 后，用几枚 token 渐变过渡到全强度
+DEFAULT_DRIFT_RAMP = 3
+# lock_first 关掉时锚点的 EMA 系数（慢跟随，避免锚点被漂移本身带跑）
+DRIFT_EMA_KEEP = 0.75
+
+
+def video_channel_stats(video):
+    """逐通道 (mean, std)，在 B/T/H/W 上归约 → 各 24 个 float32。"""
+    import torch  # type: ignore
+
+    value = video.float()
+    mean = value.mean(dim=(0, 2, 3, 4))
+    std = value.std(dim=(0, 2, 3, 4)).clamp_min(1e-3)
+    return mean.detach(), std.detach()
+
+
+def apply_drift_anchor(video, anchor, strength, skip_tokens=0, ramp_tokens=0):
+    """把视频 latent 向锚点做仿射校正，前 `skip_tokens` 枚保持逐位不变。
+
+    `skip_tokens` 是被承接的 token（从上一段原样拷来、mask=0 冻结），动它就会
+    移动接缝，所以权重严格为 0；随后 `ramp_tokens` 枚从 1/ramp 线性升到 1.0，
+    避免统计量在接缝后第一枚突然跳变。音频不参与：它的连续性由硬锁/羽化管。
+    """
+    import torch  # type: ignore
+
+    mean, std = video_channel_stats(video)
+    a_mean, a_std = anchor
+    a_mean = a_mean.to(device=video.device, dtype=torch.float32)
+    a_std = a_std.to(device=video.device, dtype=torch.float32)
+    if int(a_mean.numel()) != int(mean.numel()):
+        raise ValueError(
+            f"[easy-ui] 漂移锚点通道数 {int(a_mean.numel())} 与本段 {int(mean.numel())} 不一致"
+        )
+    strength = max(0.0, min(1.0, float(strength)))
+    target_mean = mean + (a_mean - mean) * strength
+    target_std = (std + (a_std - std) * strength).clamp_min(1e-3)
+    scale = target_std / std
+    shape = (1, -1, 1, 1, 1)
+    corrected = (video.float() - mean.reshape(shape)) * scale.reshape(shape) + target_mean.reshape(shape)
+    corrected = corrected.to(dtype=video.dtype)
+
+    total = int(video.shape[2])
+    skip = max(0, min(int(skip_tokens), total))
+    ramp = max(0, min(int(ramp_tokens), total - skip))
+    if skip or ramp:
+        weight = torch.ones(total, device=video.device, dtype=video.dtype)
+        if skip:
+            weight[:skip] = 0
+        for offset in range(ramp):
+            weight[skip + offset] = (offset + 1) / float(ramp)
+        corrected = video + (corrected - video) * weight.reshape(1, 1, total, 1, 1)
+    return corrected, skip, ramp
+
+
+class EasyH3DriftAnchor:
+    """闭环漂移校正：把本段新生成的 latent 向第 1 段的分布做仿射拉回。
+
+    插在采样器之后、`EasyH3LatentSave` 之前。链首那一段没有锚点可依，节点会把
+    本段统计量记为锚点（`_easy_anchor`）并原样透传；之后的段拿 `anchor_latent`
+    （接「上段衔接控制」的同一条 pass1/pass2 输出）读回锚点，只校正新 token。
+
+    - `strength`：0 = 关闭（原样透传）；0.25~0.5 推荐；1.0 = 完全匹配锚点分布，
+      场景本身有明显明暗变化时会过度压制。
+    - `lock_first`：开 = 锚点永远是第 1 段（推荐，防单调漂移）；关 = 0.75/0.25
+      EMA 慢跟随，适合光照本来就会渐变的内容。
+    - **承接帧数没有参数**：运行时读取本图「承接上段 latent」的 `frames`
+      （`resolve_carry_frames`），保证与锁帧/裁头用的是同一个数。读不到（承接节点
+      被 bypass、单独跑子图）就按「本段未承接」处理，跳过 0 枚——宁可少校正，
+      也不去动接缝。
+    - `ramp_tokens`：**单位是 token**（不是帧），接缝之后几枚 token 渐变到全强度，
+      默认 3 ≈ 10 帧 ≈ 0.4 s。每枚 token 覆盖 1~4 帧，别跟帧数混着看。
+    """
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "latent": ("LATENT", {"tooltip": "接采样器的 latent 输出（必须在采样之后）"}),
+                "strength": ("FLOAT", {"default": DEFAULT_DRIFT_STRENGTH, "min": 0.0, "max": 1.0, "step": 0.05,
+                                       "tooltip": "校正强度：0=关闭；0.25~0.5 推荐；1.0=完全匹配第 1 段分布"}),
+                "lock_first": ("BOOLEAN", {"default": True,
+                                           "tooltip": "开=锚点永远锁定第 1 段（防单调漂移）；关=慢跟随新段"}),
+                "ramp_tokens": ("INT", {"default": DEFAULT_DRIFT_RAMP, "min": 0, "max": 64,
+                                        "tooltip": "接缝之后几枚 token 渐变到全强度（单位是 token，不是帧）"}),
+            },
+            "optional": {
+                "anchor_latent": ("LATENT", {"tooltip": "接「上段衔接控制」的 pass1_latent / pass2_latent，"
+                                                         "用来读回上段存的锚点；链首不接或接空标记即可"}),
+            },
+            "hidden": {"prompt": "PROMPT"},
+        }
+
+    RETURN_TYPES = ("LATENT", "STRING")
+    RETURN_NAMES = ("latent", "report")
+    FUNCTION = "run"
+    CATEGORY = CATEGORY
+    DESCRIPTION = ("闭环漂移校正：第 1 段记录视频 latent 逐通道均值/方差作锚点，之后每段只把新生成的部分"
+                   "向锚点做仿射校正，承接的帧逐位不动（接缝不受影响）。解决长链越跑越亮/越脏。")
+
+    def run(self, latent, strength=DEFAULT_DRIFT_STRENGTH, lock_first=True,
+            ramp_tokens=DEFAULT_DRIFT_RAMP, anchor_latent=None, prompt=None):
+        if float(strength) <= 0.0:
+            return (latent, "漂移校正：关（strength=0，原样透传）")
+
+        video, audio = split_av(latent, "EasyH3DriftAnchor.latent")
+
+        anchor = None
+        if anchor_latent is not None and not is_empty_latent(anchor_latent):
+            anchor = anchor_latent.get("_easy_anchor")
+        if anchor is None:
+            anchor = video_channel_stats(video)
+            out = dict(latent)
+            out["_easy_anchor"] = anchor
+            logging.info("[easy-ui] EasyH3DriftAnchor：链首无锚点 → 以本段分布建立锚点（%d 通道）", int(anchor[0].numel()))
+            return (out, "锚点建立：已记录本段逐通道 mean/std，后续段向它校正")
+
+        # 跳过多少帧只有一个来源：本图里的「承接上段 latent」。没有它就按「未承接」处理（skip=0）。
+        # 必须与承接侧同口径（`align_overlap_frames` 向下取整）——若用四舍五入的
+        # `align_tail_frames`，非合法值会让两边分叉（承接侧锁 22 帧、这里跳过 39 帧），
+        # 中间被锁的 token 就被校正动了，接缝随之偏移。
+        carry_aligned = resolve_carry_frames(prompt, 0)
+        if carry_aligned <= 0:
+            logging.warning(
+                "[easy-ui] EasyH3DriftAnchor：本图里找不到「承接上段 latent」→ 本段按未承接处理，"
+                "不跳过任何 token。若本段确实续接了，请检查承接节点是否被 bypass。"
+            )
+        skip = video_tokens_for(carry_aligned) if carry_aligned > 0 else 0
+        corrected, skip, ramp = apply_drift_anchor(video, anchor, strength, skip, ramp_tokens)
+
+        if lock_first:
+            new_anchor = anchor
+            mode = "锁定第 1 段"
+        else:
+            c_mean, c_std = video_channel_stats(corrected)
+            new_anchor = (
+                anchor[0] * DRIFT_EMA_KEEP + c_mean * (1.0 - DRIFT_EMA_KEEP),
+                anchor[1] * DRIFT_EMA_KEEP + c_std * (1.0 - DRIFT_EMA_KEEP),
+            )
+            mode = "慢跟随（EMA 0.75）"
+
+        out = dict(latent)
+        out["samples"] = type(latent["samples"])([corrected, audio])
+        out["_easy_anchor"] = new_anchor
+        msg = (f"漂移校正：强度 {float(strength):.2f} ｜ {mode} ｜ "
+               f"跳过承接 {skip} token（{carry_aligned} 帧）、渐变 {ramp} 枚")
+        logging.info("[easy-ui] EasyH3DriftAnchor %s", msg)
+        return (out, msg)
 
 
 def build_prefix_mask(torch, ref, weights, time_dim: int, mask_shape: str):
@@ -777,10 +1045,10 @@ class EasyH3LatentCarry:
       的 token 放开为 1.0 自由重生成、末端 4 枚线性递减到 0 严格锁死。放开远端是为了
       让模型把上段状态调整到与本段上下文自洽（全锁会把整段亮度漂移放大），而接缝质量
       由紧贴新内容的那几枚决定，必须锁死。
-    - `audio_feather`：**音频**交接羽化。音频需求的不是锁死而是平滑：末端若也停在 0，
-      紧贴新内容处就是 0→1 的阶跃，模型会在那里重新起句（实测成片开头多一个 ~0.1 s
-      的同音色短音节）。`>0`（默认 8 tick≈0.2 s）时，前缀末端这 8 枚从 0 线性升到 1.0，
-      边界两侧都是 1.0，接缝处没有台阶；`0` = 退回整段硬锁（旧行为）。
+    - `audio_feather`：**音频**交接羽化，默认 8 tick≈0.2 s，别关。音频要的不是锁死
+      而是平滑：末端若也停在 0，模型接手时看到一堵冻结的墙，会在那里重新起句（实测
+      成片开头多一个 ~0.1 s 的同音色短音节）。`>0` 时前缀末端这 8 枚从 0 线性升到
+      1.0，边界两侧都是 1.0，中间几枚的分数权重相当于上段音频淡出、新内容淡入。
 
     链首片段：`pre_seg_latent` 是 `EasyH3Continue` 关闭时给出的空标记 → 原样透传、
     不加 mask，本段等价于一次普通生成。
@@ -793,7 +1061,7 @@ class EasyH3LatentCarry:
                 "latent": ("LATENT",),
                 "pre_seg_latent": ("LATENT", {"tooltip": "上一段的尾部 latent：接「H3 续接 · 上段衔接控制」的 "
                                                          "pass1_latent / pass2_latent；链首时为该节点给出的空标记"}),
-                "frames": ("INT", {"default": 22, "min": 1, "max": 4096,
+                "frames": ("INT", {"default": DEFAULT_CARRY_FRAMES, "min": 1, "max": 4096,
                                    "tooltip": "承接帧数，须为 17k+5（22/39/56…）；"
                                               "从存档尾部切这么多帧，非合法值向下对齐"}),
             },
@@ -803,8 +1071,8 @@ class EasyH3LatentCarry:
                 "taper_steps": ("INT", {"default": DEFAULT_TAPER_STEPS, "min": 0, "max": 64,
                                         "tooltip": "视频：末端锁死的新旧过渡 token 数；0 = 整个前缀硬锁"}),
                 "audio_feather": ("INT", {"default": DEFAULT_AUDIO_FEATHER, "min": 0, "max": 64,
-                                          "tooltip": "音频：末端淡出到新内容的 tick 数（40 tick≈1 秒）；"
-                                                     "0 = 整段硬锁（会在解锁处重新起句，不推荐）"}),
+                                          "tooltip": "音频：末端淡出到新内容的 tick 数（40 tick≈1 秒），默认 8，别关。"
+                                                     "0 = 整段硬锁，模型会在解锁处重新起句，成片开头多一个短音节"}),
             },
         }
 
@@ -933,6 +1201,7 @@ NODE_CLASS_MAPPINGS = {
     "EasyH3Continue": EasyH3Continue,
     "EasyH3TrimHead": EasyH3TrimHead,
     "EasyH3LatentCarry": EasyH3LatentCarry,
+    "EasyH3DriftAnchor": EasyH3DriftAnchor,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -941,4 +1210,5 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "EasyH3Continue": "H3 续接 · 上段衔接控制",
     "EasyH3TrimHead": "H3 续接 · 裁掉重叠头部",
     "EasyH3LatentCarry": "H3 续接 · 承接上段 latent",
+    "EasyH3DriftAnchor": "H3 续接 · 漂移校正",
 }
