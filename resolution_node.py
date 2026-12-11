@@ -8,23 +8,38 @@
 """
 import math
 
-# 常见画布比例：(宽, 高, 显示名)
+# 常见画布比例：(显示名, 宽, 高)，显示名只保留比例，详细说明放 tooltip
 ASPECT_PRESETS = [
-    ("9:16 竖屏 (1080x1920)", 9, 16),
-    ("16:9 横屏 (1920x1080)", 16, 9),
-    ("3:4 竖屏", 3, 4),
-    ("4:3 横屏", 4, 3),
-    ("1:1 方形", 1, 1),
-    ("2:3 竖屏", 2, 3),
-    ("3:2 横屏", 3, 2),
-    ("21:9 宽银幕", 21, 9),
-    ("9:21 超长竖屏", 9, 21),
-    ("4:5 竖屏 (小红书)", 4, 5),
-    ("5:4 横屏", 5, 4),
-    ("2:1 宽幅", 2, 1),
+    ("9:16", 9, 16),
+    ("16:9", 16, 9),
+    ("3:4", 3, 4),
+    ("4:3", 4, 3),
+    ("1:1", 1, 1),
+    ("2:3", 2, 3),
+    ("3:2", 3, 2),
+    ("21:9", 21, 9),
+    ("9:21", 9, 21),
+    ("4:5", 4, 5),
+    ("5:4", 5, 4),
+    ("2:1", 2, 1),
 ]
 ASPECT_CHOICES = [name for name, _, _ in ASPECT_PRESETS]
 ASPECT_LOOKUP = {name: (w, h) for name, w, h in ASPECT_PRESETS}
+
+ASPECT_TOOLTIPS = {
+    "9:16": "竖屏（如 1080x1920）",
+    "16:9": "横屏（如 1920x1080）",
+    "3:4": "竖屏",
+    "4:3": "横屏",
+    "1:1": "方形",
+    "2:3": "竖屏",
+    "3:2": "横屏",
+    "21:9": "宽银幕",
+    "9:21": "超长竖屏",
+    "4:5": "竖屏（小红书）",
+    "5:4": "横屏",
+    "2:1": "宽幅",
+}
 
 ALIGN_CHOICES = ["64", "32", "16", "8", "1"]
 
@@ -33,9 +48,19 @@ def _align(v, align):
     return max(align, int(round(v / align)) * align)
 
 
+def _parse_aspect(name):
+    """兼容旧版选项名（如 "9:16 竖屏 (1080x1920)"），按前缀 "宽:高" 解析。"""
+    head = str(name).split()[0] if str(name).strip() else ""
+    try:
+        w, h = head.split(":")
+        return (int(w), int(h))
+    except (ValueError, AttributeError):
+        return None
+
+
 def calc_resolution(aspect, short_side, align=64, swap=False):
     """最短边对齐到 align 倍数，再按比例算出长边，最后长边也按 align 取证。"""
-    aw, ah = ASPECT_LOOKUP.get(aspect, (9, 16))
+    aw, ah = ASPECT_LOOKUP.get(aspect) or _parse_aspect(aspect) or (9, 16)
 
     # 判断哪一边是"短边"
     if aw <= ah:  # 竖屏或方形（w<=h）
@@ -56,8 +81,8 @@ class ResolutionSelector:
         return {
             "required": {
                 "aspect_ratio": (ASPECT_CHOICES, {
-                    "default": "9:16 竖屏 (1080x1920)",
-                    "tooltip": "画布比例",
+                    "default": "9:16",
+                    "tooltip": "画布比例，如 9:16 竖屏、16:9 横屏、4:5 小红书",
                 }),
                 "short_side": ("INT", {
                     "default": 768, "min": 64, "max": 8192, "step": 64,
