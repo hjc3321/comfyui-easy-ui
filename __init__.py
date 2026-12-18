@@ -21,6 +21,8 @@
 13. EasyH3LatentSave            H3 续接 · 保存尾部 latent：只填文件名，默认只存续接要用的尾部
 14. EasyH3LatentLoad            H3 续接 · 读取尾部 latent：单独读一个文件（调试用）
 15. EasyH3TrimHead              H3 续接 · 裁掉重叠头部：续接时裁掉开头重叠帧（画面+音频）
+16. EasyH3SegmentAudioPad       H3 分段 · 段长计算 + 音频补齐：切片音频 → duration/frames/audio，
+                                向上对齐 17k+5，自动计入承接帧与上段接缝重叠帧
 
 5/6 的节点界面移植自 WhatDreamsCost-ComfyUI 的 LoadVideoUI /
 LoadAudioUI（Time/Frames 切换、Crop 裁剪框、时间轴、上传与拖拽），
@@ -116,11 +118,15 @@ from h3_latent import (  # noqa: E402
     NODE_CLASS_MAPPINGS as _SEG_CLASSES,
     NODE_DISPLAY_NAME_MAPPINGS as _SEG_NAMES,
 )
+from h3_segment import (  # noqa: E402
+    NODE_CLASS_MAPPINGS as _SEGDUR_CLASSES,
+    NODE_DISPLAY_NAME_MAPPINGS as _SEGDUR_NAMES,
+)
 
 NODE_CLASS_MAPPINGS = {**_VOICE_CLASSES, **_RES_CLASSES, **_IMG_CLASSES, **_AUD_CLASSES, **_AV_CLASSES,
-                       **_H3_CLASSES, **_VP_CLASSES, **_VSR_CLASSES, **_SEG_CLASSES}
+                       **_H3_CLASSES, **_VP_CLASSES, **_VSR_CLASSES, **_SEG_CLASSES, **_SEGDUR_CLASSES}
 NODE_DISPLAY_NAME_MAPPINGS = {**_VOICE_NAMES, **_RES_NAMES, **_IMG_NAMES, **_AUD_NAMES, **_AV_NAMES,
-                              **_H3_NAMES, **_VP_NAMES, **_VSR_NAMES, **_SEG_NAMES}
+                              **_H3_NAMES, **_VP_NAMES, **_VSR_NAMES, **_SEG_NAMES, **_SEGDUR_NAMES}
 
 WEB_DIRECTORY = "./web/js"
 
