@@ -22,7 +22,7 @@
 14. EasyH3LatentLoad            H3 续接 · 读取尾部 latent：单独读一个文件（调试用）
 15. EasyH3TrimHead              H3 续接 · 裁掉重叠头部：续接时裁掉开头重叠帧（画面+音频）
 16. EasyH3SegmentAudioPad       H3 分段 · 段长计算 + 音频补齐：切片音频 → duration/frames/audio，
-                                向上对齐 17k+5，自动计入承接帧与上段接缝重叠帧
+                                向上对齐 17k+5，自动计入承接帧
 
 5/6 的节点界面移植自 WhatDreamsCost-ComfyUI 的 LoadVideoUI /
 LoadAudioUI（Time/Frames 切换、Crop 裁剪框、时间轴、上传与拖拽），

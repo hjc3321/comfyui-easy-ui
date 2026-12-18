@@ -4,8 +4,8 @@
 
     D:\\AIGC\\ComfyUI-aki-v2.1\\ComfyUI-aki-v2.1\\python\\python.exe tests\\test_h3_segment.py
 
-覆盖：段长对齐（链首/续接/接缝余量）、存档裁档与 seam_skip 簿记、Continue 透传、
-裁头节点头尾一体（含链首只裁尾、长度不足报错）、驱动音频补齐（与旧数学链逐式对齐）。
+覆盖：段长对齐（链首/续接）、存档裁档（相位边界校验）、Continue 透传、
+裁头节点头尾一体（含链首只裁尾、长度不足报错）、驱动音频补齐（头静音 + 切片原样）。
 """
 from __future__ import annotations
 
@@ -114,24 +114,16 @@ def t_align_up():
     assert S.align_up_segment_frames(362) == 362
 
 
-def t_seam_cut():
-    # 15s 续接：内容止于 22+360=382 → 存档切 379（token 112，相位 2），落下 3 帧
-    assert M.seam_cut_for(382) == (379, 3)
-    # 链首 15s：内容止于 360 → 最近边界 358 是 token 106（相位 1，不合格）
-    # → 相位对齐向下取到 token 102 = 345 帧，落下 15 帧
-    assert M.seam_cut_for(360) == (345, 15)
-    # 383 帧本身在边界上但相位是 3 → 退到 token 112 = 379 帧，落下 4 帧
-    assert M.seam_cut_for(383) == (379, 4)
-    # 最短合法：5
-    assert M.seam_cut_for(5) == (5, 0)
+def t_archive_end_for():
+    # 相位边界帧（% 17 == 5）直接通过
+    for f in (5, 22, 39, 345, 362, 396, 413):
+        assert M.archive_end_for(f) == f, f
+    # 非相位边界（如 357 / 382 / 360）→ 报错，提示吸附
+    for f in (357, 360, 382, 383, 395, 400):
+        with expect_raise(ValueError, "相位边界"):
+            M.archive_end_for(f)
     with expect_raise(ValueError, "太短"):
-        M.seam_cut_for(3)
-    # 相位对齐硬约束：任意内容止点 → 切点 token 序号恒 ≡ 2 (mod 5)、落下 ≤16 帧
-    for ce in range(40, 900):
-        archive_end, seam = M.seam_cut_for(ce)
-        t = M.tokens_up_to(archive_end)
-        assert t % 5 == 2, (ce, archive_end, t)
-        assert 0 <= seam <= 16, (ce, archive_end, seam)
+        M.archive_end_for(3)
 
 
 def t_resolve_continuing():
@@ -153,33 +145,33 @@ def t_resolve_continuing():
 
 def t_duration_chain_head():
     """链首 15s：窗口 360 帧，无承接/接缝 → 362 帧（与旧 max(5,round)+对齐 一致）。"""
-    dur, frames, _aud = S.EasyH3SegmentAudioPad().run(make_audio(15.0), 0, None)
+    dur, frames, _aud = S.EasyH3SegmentAudioPad().run(make_audio(15.0), prompt=None)
     assert frames == 362, frames
     assert abs(dur - 362 / 24) < 1e-9, dur
 
 
 def t_duration_continuing_15s():
-    """续接 15s：承接 22 + 接缝 3 + 窗口 360 = 385 → 396。"""
-    dur, frames, _aud = S.EasyH3SegmentAudioPad().run(make_audio(15.0), 3, prompt_seg(True))
+    """续接 15s：承接 22 + 窗口 360 = 382 → 向上对齐 396。"""
+    dur, frames, _aud = S.EasyH3SegmentAudioPad().run(make_audio(15.0), prompt=prompt_seg(True))
     assert frames == 396, frames
     assert abs(dur - 16.5) < 1e-9, dur
 
 
 def t_duration_continuing_9s():
-    """9s 续接（窗口 mod 17 = 12 的「极端段长」）：22 + 12 + 216 = 250 → 260，余量被算进总长。"""
-    dur, frames, _aud = S.EasyH3SegmentAudioPad().run(make_audio(9.0), 12, prompt_seg(True))
-    assert frames == 260, frames
+    """9s 续接：22 + 216 = 238 → 向上对齐 243（17×14+5）。"""
+    _, frames, _aud = S.EasyH3SegmentAudioPad().run(make_audio(9.0), prompt=prompt_seg(True))
+    assert frames == 243, frames
 
 
 def t_duration_chain_head_9s():
-    """链首 9s：窗口 216 帧，无接缝余量 → 向上对齐 226（17×13+5）。"""
-    _, frames, _aud = S.EasyH3SegmentAudioPad().run(make_audio(9.0), 0, None)
+    """链首 9s：窗口 216 帧 → 向上对齐 226（17×13+5）。"""
+    _, frames, _aud = S.EasyH3SegmentAudioPad().run(make_audio(9.0), prompt=None)
     assert frames == 226, frames
 
 
 def t_duration_bad_audio():
     with expect_raise(ValueError, "音频输入为空"):
-        S.EasyH3SegmentAudioPad().run({}, 0, None)
+        S.EasyH3SegmentAudioPad().run({}, prompt=None)
 
 
 # ============================================================
@@ -187,76 +179,66 @@ def t_duration_bad_audio():
 # ============================================================
 
 
-def t_save_window_trim_and_seam():
-    """15s 续接：存档裁到 379 帧边界，seam_skip=3 写进元数据，Continue 透出 3。"""
+def t_save_window_trim_phase_aligned():
+    """续接 15s（承接 39 + 窗口 357 = 396，相位边界）：存档裁到 396 帧，元数据无 seam_skip/archive_end。"""
     lat = make_latent(tokens=117, audio_t=660, seed=7)
     name = "seg2_pass1.safetensors"
     res = M.EasyH3LatentSave().run(
         lat, name, M.SCOPE_TAIL, 39,
-        original_audio=make_audio(15.0), prompt=prompt_seg(True, 22),
+        original_audio=make_audio(14.875), prompt=prompt_seg(True, 39),
     )
     out_lat, _ = res["result"]
     assert out_lat is lat, "透传不动"
 
     meta = M.read_latent_metadata(name)
-    assert meta.get("seam_skip_frames") == "3", meta.get("seam_skip_frames")
-    assert meta.get("window_frames") == "360"
-    assert meta.get("content_end_frames") == "382"
-    assert meta.get("archive_end_frames") == "379"
+    assert meta.get("window_frames") == "357", meta.get("window_frames")
+    assert meta.get("content_end_frames") == "396", meta.get("content_end_frames")
+    assert "seam_skip_frames" not in meta and "archive_end_frames" not in meta
 
-    # 存档本体：12 token（39 帧），止于第 112 个 token 边界（379 帧）
+    # 存档本体：12 token（39 帧），止于 396 帧（117 token）
     (back,) = M.EasyH3LatentLoad().run(name, "error")
     bv, ba = M.split_av(back, "test")
     assert tuple(bv.shape) == (1, 24, 12, 8, 10), bv.shape
-    # 音频 = 尾部 39 帧 + 最大接缝 16 帧余量 → 92 tick，止于内容止点 382 帧 = 637 tick
-    assert tuple(ba.shape) == (1, 32, 2, 92), ba.shape
+    # 音频 = 尾部 39 帧 = 65 tick，止于 396 帧 = 660 tick
+    assert tuple(ba.shape) == (1, 32, 2, 65), ba.shape
     orig_v = lat["samples"].tensors[0]
     orig_a = lat["samples"].tensors[1]
-    assert torch.equal(bv, orig_v[:, :, 100:112]), "存档不是 [357,379) 帧对应的 token 段"
-    assert torch.equal(ba, orig_a[..., 637 - 92:637]), "存档音频不是止于 637 tick 的最后 92 tick"
+    assert torch.equal(bv, orig_v[:, :, 105:117]), "存档不是最后 12 枚 token"
+    assert torch.equal(ba, orig_a[..., 660 - 65:660]), "存档音频不是止于 660 tick 的最后 65 tick"
 
-    # Continue 透出接缝
-    p1, p2, enabled, seam = M.EasyH3Continue().run(True, name, "")
-    assert enabled is True and seam == 3, (enabled, seam)
+    p1, p2, enabled = M.EasyH3Continue().run(True, name, "")
+    assert enabled is True
 
 
-def t_save_seam_in_content_end():
-    """prev_seam_skip=2：内容止点 = 承接 22 + 接缝 2 + 窗口 360 = 384 帧（与出片终点同口径）。
-
-    存档裁到 379 帧（token 112，相位对齐），seam_skip=5 —— 下一段出片起点 = 379+5 = 384，
-    恰好接在本段出片 [24,384) 终点上，不重复不缺失。
-    """
+def t_save_rejects_non_phase():
+    """内容止点不在相位边界（续接 22 + 窗口 360 = 382）→ 明确报错，不静默产出错位存档。"""
     lat = make_latent(tokens=117, audio_t=660, seed=11)
-    name = "seg3_pass1.safetensors"
-    M.EasyH3LatentSave().run(
-        lat, name, M.SCOPE_TAIL, 39,
-        original_audio=make_audio(15.0), prev_seam_skip=2, prompt=prompt_seg(True, 22),
-    )
-    meta = M.read_latent_metadata(name)
-    assert meta.get("content_end_frames") == "384", meta.get("content_end_frames")
-    assert meta.get("archive_end_frames") == "379", meta.get("archive_end_frames")
-    assert meta.get("seam_skip_frames") == "5", meta.get("seam_skip_frames")
+    with expect_raise(ValueError, "相位边界"):
+        M.EasyH3LatentSave().run(
+            lat, "bad_phase.safetensors", M.SCOPE_TAIL, 39,
+            original_audio=make_audio(15.0), prompt=prompt_seg(True, 22),
+        )
 
 
 def t_save_window_trim_full_scope():
-    """Full latent + original_audio：整段裁到 token 边界 112（379 帧）+ 音频止于内容止点 637 tick。"""
+    """Full latent + original_audio：整段裁到相位边界 396 帧（117 token）+ 音频 660 tick。"""
     lat = make_latent(tokens=117, audio_t=660, seed=9)
     name = "seg2_full.safetensors"
     M.EasyH3LatentSave().run(lat, name, M.SCOPE_FULL, 39,
-                             original_audio=make_audio(15.0), prompt=prompt_seg(True, 22))
+                             original_audio=make_audio(14.875), prompt=prompt_seg(True, 39))
     (back,) = M.EasyH3LatentLoad().run(name, "error")
     bv, ba = M.split_av(back, "test")
-    assert tuple(bv.shape) == (1, 24, 112, 8, 10), bv.shape
-    assert tuple(ba.shape) == (1, 32, 2, 637), ba.shape
+    assert tuple(bv.shape) == (1, 24, 117, 8, 10), bv.shape
+    assert tuple(ba.shape) == (1, 32, 2, 660), ba.shape
 
 
 def t_save_no_window_old_behavior():
-    """不接 original_audio：老行为——尾部从 latent 末端切，无接缝簿记。"""
+    """不接 original_audio：老行为——尾部从 latent 末端切，无窗口簿记。"""
     lat = make_latent(tokens=117, audio_t=660, seed=11)
     name = "seg_old.safetensors"
     M.EasyH3LatentSave().run(lat, name, M.SCOPE_TAIL, 39)
     meta = M.read_latent_metadata(name)
-    assert "seam_skip_frames" not in meta
+    assert "content_end_frames" not in meta
     (back,) = M.EasyH3LatentLoad().run(name, "error")
     bv, _ = M.split_av(back, "test")
     assert torch.equal(bv, lat["samples"].tensors[0][:, :, -12:])
@@ -270,19 +252,19 @@ def t_save_window_exceeds_latent():
                                  original_audio=make_audio(15.0), prompt=prompt_seg(True, 22))
 
 
-def t_continue_chain_head_seam_zero():
-    """链首：Continue 关 → prev_seam_skip=0，不读盘。"""
-    _, _, enabled, seam = M.EasyH3Continue().run(False, "", "")
-    assert enabled is False and seam == 0
+def t_continue_chain_head():
+    """链首：Continue 关 → enabled=False，不读盘。"""
+    _, _, enabled = M.EasyH3Continue().run(False, "", "")
+    assert enabled is False
 
 
-def t_continue_old_archive_no_meta():
-    """老存档（无簿记）→ seam=0，行为退化。"""
+def t_continue_reads_pass1():
+    """续接：读入存档 → enabled=True（老存档/新存档同口径）。"""
     lat = make_latent(tokens=12, audio_t=65, seed=15)
     name = "old_archive.safetensors"
     M.EasyH3LatentSave().run(lat, name, M.SCOPE_TAIL, 39)
-    _, _, _, seam = M.EasyH3Continue().run(True, name, "")
-    assert seam == 0
+    p1, p2, enabled = M.EasyH3Continue().run(True, name, "")
+    assert enabled is True and p1.get("samples") is not None
 
 
 # ============================================================
@@ -296,19 +278,19 @@ def _images(n, seed=0):
 
 
 def t_trim_new_path_continuing():
-    """续接 15s：跳过 22+3=25 帧，输出恰好 360 帧（画面窗口 [25,385)）。"""
+    """续接 15s：跳过承接 22 帧，输出恰好 360 帧（画面窗口 [22,382)）。"""
     images = _images(396, seed=1)
     audio = {"waveform": torch.randn(1, 2, int(round(16.5 * SR))), "sample_rate": SR}
     win = make_audio(15.0)
     kept, out_audio = M.EasyH3TrimHead().run(
-        images, audio, True, 24, original_audio=win, prev_seam_skip=3,
+        images, audio, True, 24, original_audio=win,
         prompt=prompt_seg(True, 22),
     )
     assert tuple(kept.shape) == (360, 64, 64, 3), kept.shape
-    assert torch.equal(kept, images[25:385]), "裁的不是 [25,385) 帧"
+    assert torch.equal(kept, images[22:382]), "裁的不是 [22,382) 帧"
     sr = SR
-    off = int(round(25 / 24 * sr))
-    end = int(round(385 / 24 * sr))
+    off = int(round(22 / 24 * sr))
+    end = int(round(382 / 24 * sr))
     assert int(out_audio["waveform"].shape[-1]) == end - off, int(out_audio["waveform"].shape[-1])
 
 
@@ -317,7 +299,7 @@ def t_trim_new_path_chain_head():
     images = _images(362, seed=3)
     audio = {"waveform": torch.randn(1, 2, int(round(15.075 * SR))), "sample_rate": SR}
     kept, out_audio = M.EasyH3TrimHead().run(
-        images, audio, False, 24, original_audio=make_audio(15.0), prev_seam_skip=0, prompt=None,
+        images, audio, False, 24, original_audio=make_audio(15.0), prompt=None,
     )
     assert tuple(kept.shape) == (360, 64, 64, 3), kept.shape
     assert torch.equal(kept, images[:360])
@@ -340,17 +322,17 @@ def t_trim_insufficient_frames():
     images = _images(300, seed=7)
     with expect_raise(ValueError, "没有按"):
         M.EasyH3TrimHead().run(images, {"waveform": torch.randn(1, 2, SR), "sample_rate": SR},
-                               True, 24, original_audio=make_audio(15.0), prev_seam_skip=3,
+                               True, 24, original_audio=make_audio(15.0),
                                prompt=prompt_seg(True, 22))
 
 
-def t_trim_seam_zero_equals_old():
-    """seam=0 的新路径与老路径裁头量一致（回归保障）。"""
+def t_trim_window_short():
+    """窗口 350 帧 + 承接 22：新路径裁头 22、裁尾到 [22, 372)。"""
     images = _images(374, seed=9)
     kept_new, _ = M.EasyH3TrimHead().run(
         images, {"waveform": torch.randn(1, 2, SR), "sample_rate": SR}, True, 24,
         original_audio=make_audio(14.583),  # 350 帧 → [22, 372)
-        prev_seam_skip=0, prompt=prompt_seg(True, 22),
+        prompt=prompt_seg(True, 22),
     )
     assert tuple(kept_new.shape) == (350, 64, 64, 3)
     assert torch.equal(kept_new, images[22:372])
@@ -376,10 +358,10 @@ class StubAudioVAE:
         return torch.randn(x.shape[0], 32, 2, ticks, generator=g)
 
 
-def _padded_audio(sec=15.0, seam=0, continuing=False):
+def _padded_audio(sec=15.0, continuing=False):
     """经 EasyH3SegmentAudioPad 补齐的驱动音频（新契约：Carry 只编码、不再补齐）。"""
     prompt = prompt_seg(True) if continuing else None
-    _, _, padded = S.EasyH3SegmentAudioPad().run(make_audio(sec), seam, prompt)
+    _, _, padded = S.EasyH3SegmentAudioPad().run(make_audio(sec), prompt=prompt)
     return padded
 
 
@@ -397,7 +379,7 @@ def t_carry_audio_chain_head():
     lat = make_latent(tokens=107, audio_t=603, seed=21)
     marker = M.empty_latent("链首")
     padded = _padded_audio()
-    out, _m = M.EasyH3LatentCarry().run(
+    out, = M.EasyH3LatentCarry().run(
         lat, marker, 22,
         pad_audio=padded, audio_vae=StubAudioVAE(seed=3),
     )
@@ -419,8 +401,8 @@ def t_carry_audio_carrying():
     """续接 + pad_audio：头部 37 tick 覆写上段音频尾部；视频前缀承接；音频 mask 全 0。"""
     lat = make_latent(tokens=117, audio_t=660, seed=23)
     src = make_latent(tokens=12, audio_t=65, seed=25)
-    padded = _padded_audio(seam=3, continuing=True)
-    out, _m = M.EasyH3LatentCarry().run(
+    padded = _padded_audio(continuing=True)
+    out, = M.EasyH3LatentCarry().run(
         lat, src, 22,
         pad_audio=padded, audio_vae=StubAudioVAE(seed=3),
     )
@@ -450,7 +432,7 @@ def t_carry_audio_slice_too_long():
     """pad_audio 编码超音频槽长（段长没对齐）→ 裁到槽长并告警，不崩。"""
     lat = make_latent(tokens=24, audio_t=120, seed=29)  # 音频槽 120 tick = 3s
     padded = _padded_audio()  # 链首 15s → 600 tick，超出槽长
-    out, _m = M.EasyH3LatentCarry().run(lat, M.empty_latent("链首"), 22,
+    out, = M.EasyH3LatentCarry().run(lat, M.empty_latent("链首"), 22,
                                      pad_audio=padded, audio_vae=StubAudioVAE(seed=3))
     _, a = M.split_av(out, "t")
     expect = _expect_encoded(padded, 120).to(a.dtype)
@@ -462,8 +444,8 @@ def t_carry_audio_off_keeps_slice():
     """carry_audio=False + pad_audio：头部不覆写上段音频，仍整段锁死。"""
     lat = make_latent(tokens=117, audio_t=660, seed=31)
     src = make_latent(tokens=12, audio_t=65, seed=33)
-    padded = _padded_audio(seam=3, continuing=True)
-    out, _m = M.EasyH3LatentCarry().run(
+    padded = _padded_audio(continuing=True)
+    out, = M.EasyH3LatentCarry().run(
         lat, src, 22, False,
         pad_audio=padded, audio_vae=StubAudioVAE(seed=3),
     )
@@ -478,23 +460,22 @@ def t_carry_audio_off_keeps_slice():
 
 
 def t_duration_padded_audio():
-    """续接 15s（396 帧）：第三输出 = 头 42tick 静音（承接 22 + 接缝 3 = 25 帧）+ 切片原样（642 tick），不尾补。"""
-    _, frames, padded = S.EasyH3SegmentAudioPad().run(make_audio(15.0), 3, prompt_seg(True))
+    """续接 15s：第三输出 = 头 37 tick 静音（承接 22 帧）+ 切片原样（600 tick），不尾补。"""
+    _, frames, padded = S.EasyH3SegmentAudioPad().run(make_audio(15.0), prompt=prompt_seg(True))
     assert frames == 396
     wf = padded["waveform"]
-    head_n = int(round(42 / 40.0 * SR))
-    target_n = int(round(642 / 40.0 * SR))  # 头静音 42 tick + 切片 600 tick
+    head_n = int(round(37 / 40.0 * SR))
+    target_n = int(round(637 / 40.0 * SR))  # 头静音 37 tick + 切片 600 tick
     assert int(wf.shape[-1]) == target_n, int(wf.shape[-1])
-    # 头部是承接区静音、切片原样在中段、尾部补齐
+    # 头部是承接区静音、切片原样在中段、无尾补
     assert float(wf[..., :head_n].abs().max()) == 0.0
-    # 中段 = 切片原样，尾部无补齐
     assert float(wf[..., head_n: head_n + int(round(15.0 * SR))].abs().max()) > 0
     assert int(padded["sample_rate"]) == SR
 
 
 def t_duration_padded_audio_chain_head():
     """链首 15s（362 帧）：头 0 静音，切片原样 600 tick 整（=老链 #216 行为），不尾补。"""
-    _, frames, padded = S.EasyH3SegmentAudioPad().run(make_audio(15.0), 0, None)
+    _, frames, padded = S.EasyH3SegmentAudioPad().run(make_audio(15.0), prompt=None)
     assert frames == 362
     target_n = int(round(600 / 40.0 * SR))  # = 15s 整
     assert int(padded["waveform"].shape[-1]) == target_n, int(padded["waveform"].shape[-1])
@@ -522,98 +503,74 @@ def t_tick_at_frame_vs_grid():
 
 
 def t_save_audio_cut_tick_exact():
-    """存档音频必须覆盖到内容止点（384 帧 → 640 tick），而不是跟视频一起切在 archive_end。
-
-    相位对齐后视频切点退到 379 帧（seam_skip=5），下一段音频承接区 = 内容帧 [379-22, 384)，
-    这 5 帧的音频不在视频 token 里但必须在音频里；音频切到 tick_at_frame(384)=640 才对齐。
-    """
+    """存档音频切点 = 内容止点（相位边界）：396 帧 → 660 tick，长度 65 tick（= 承接 39 帧）。"""
     lat = make_latent(tokens=117, audio_t=660, seed=11)
     name = "seg3_tickexact.safetensors"
     M.EasyH3LatentSave().run(
         lat, name, M.SCOPE_TAIL, 39,
-        original_audio=make_audio(15.0), prev_seam_skip=2, prompt=prompt_seg(True, 22),
+        original_audio=make_audio(14.875), prompt=prompt_seg(True, 39),
     )
     meta = M.read_latent_metadata(name)
-    assert meta.get("archive_end_frames") == "379", meta.get("archive_end_frames")
+    assert meta.get("content_end_frames") == "396", meta.get("content_end_frames")
     (back,) = M.EasyH3LatentLoad().run(name, "error")
     _, ba = M.split_av(back, "test")
     orig_a = lat["samples"].tensors[1]
-    cut = M.tick_at_frame(384)
-    assert cut == 640, cut
-    # 存档音频 = 尾部帧数 + 最大接缝 16 帧余量：39 帧 → tick_at_frame(55) = 92 tick
-    assert tuple(ba.shape) == (1, 32, 2, 92), ba.shape
-    assert torch.equal(ba, orig_a[..., cut - 92:cut]), "存档音频不是止于 640 tick 的最后 92 tick"
+    cut = M.tick_at_frame(396)
+    assert cut == 660, cut
+    assert M.archive_audio_tokens(39) == 65
+    assert tuple(ba.shape) == (1, 32, 2, 65), ba.shape
+    assert torch.equal(ba, orig_a[..., cut - 65:cut]), "存档音频不是止于 660 tick 的最后 65 tick"
 
 
 def t_carry_audio_head_matches_head_silence():
-    """承接的音频覆写长度必须 = 本段头静音长度（接缝重叠 3 帧 → 25 帧 → 42 tick）。
+    """承接的音频覆写长度必须 = 本段头静音长度（承接 22 帧 → 37 tick）。
 
     覆写少了 → 接缝处残留静音空洞（模型读成停顿 → 画面在接缝处僵一下）；
     覆写多了 → 会把切片开头盖成上段音频（吞字 + 音画错位）。
-    接缝重叠帧数从上段存档元数据读（`_easy_seam_skip`），不需要图里再拉线。
     """
     lat = make_latent(tokens=117, audio_t=660, seed=23)
     src = make_latent(tokens=12, audio_t=65, seed=25)
-    src["_easy_seam_skip"] = 3
-    padded = _padded_audio(seam=3, continuing=True)
+    padded = _padded_audio(continuing=True)
 
-    # 头静音：SegmentAudioPad 造的头部静音 = tick_at_frame(承接 22 + 接缝 3) = 42 tick
-    head_ticks = M.tick_at_frame(22 + 3)
-    assert head_ticks == 42, head_ticks
+    head_ticks = M.tick_at_frame(22)
+    assert head_ticks == 37, head_ticks
     sr = int(padded["sample_rate"])
     head_samples = int(round(head_ticks / 40.0 * sr))
     assert float(padded["waveform"][..., :head_samples].abs().max()) == 0.0, "头静音不是整段零"
     assert float(padded["waveform"][..., head_samples:head_samples + 8].abs().max()) > 0.0, "头静音之后应立刻是切片"
 
-    out, _m = M.EasyH3LatentCarry().run(
+    out, = M.EasyH3LatentCarry().run(
         lat, src, 22,
         pad_audio=padded, audio_vae=StubAudioVAE(seed=3),
     )
     v, a = M.split_av(out, "t")
     sa = src["samples"].tensors[1]
     enc = _expect_encoded(padded, 660).to(a.dtype)
-    # 头部 42 tick 整段被上段音频尾部覆盖（无缝、无残留静音）
-    assert torch.equal(a[..., :head_ticks], sa[..., -head_ticks:].to(a.dtype)), "承接长度不是 42 tick"
-    # 头静音之后（tick 42 起）是本段切片，编码结果与源一致
+    assert torch.equal(a[..., :head_ticks], sa[..., -head_ticks:].to(a.dtype)), "承接长度不是 37 tick"
     assert torch.equal(a[..., head_ticks:], enc[..., head_ticks:]), "承接之后应原样保留补齐音频"
-
-
-def t_carry_audio_seam_zero_unchanged():
-    """接缝重叠 = 0 时承接长度仍是 37 tick（与已验证的老行为一致，不引入回归）。"""
-    lat = make_latent(tokens=117, audio_t=660, seed=23)
-    src = make_latent(tokens=12, audio_t=65, seed=25)
-    src["_easy_seam_skip"] = 0
-    padded = _padded_audio(seam=0, continuing=True)
-    out, _m = M.EasyH3LatentCarry().run(
-        lat, src, 22,
-        pad_audio=padded, audio_vae=StubAudioVAE(seed=3),
-    )
-    _, a = M.split_av(out, "t")
-    sa = src["samples"].tensors[1]
-    assert torch.equal(a[..., :37], sa[..., -37:].to(a.dtype))
 
 
 ALL = [
     ("对齐助手 align_up_segment_frames", t_align_up),
-    ("存档切点 seam_cut_for", t_seam_cut),
+    ("存档切点 archive_end_for（相位边界）", t_archive_end_for),
     ("resolve_continuing", t_resolve_continuing),
     ("SegmentAudioPad · 链首 15s", t_duration_chain_head),
-    ("SegmentAudioPad · 续接 15s（接缝 3）", t_duration_continuing_15s),
-    ("SegmentAudioPad · 续接 9s（极端段长）", t_duration_continuing_9s),
+    ("SegmentAudioPad · 续接 15s", t_duration_continuing_15s),
+    ("SegmentAudioPad · 续接 9s", t_duration_continuing_9s),
     ("SegmentAudioPad · 链首 9s", t_duration_chain_head_9s),
     ("SegmentAudioPad · 空音频报错", t_duration_bad_audio),
-    ("Save · 裁档 + 簿记 + Continue 透传", t_save_window_trim_and_seam),
-    ("Save · 内容止点含接缝", t_save_seam_in_content_end),
+    ("Save · 相位对齐裁档 + Continue 透传", t_save_window_trim_phase_aligned),
+    ("Save · 非相位边界报错", t_save_rejects_non_phase),
     ("Save · Full scope 裁档", t_save_window_trim_full_scope),
     ("Save · 不接窗口=老行为", t_save_no_window_old_behavior),
     ("Save · 窗口超出段长报错", t_save_window_exceeds_latent),
-    ("Continue · 链首 seam=0", t_continue_chain_head_seam_zero),
-    ("Continue · 老档无簿记", t_continue_old_archive_no_meta),
+    ("Continue · 链首", t_continue_chain_head),
+    ("Continue · 续接读档", t_continue_reads_pass1),
     ("TrimHead · 续接头尾一体", t_trim_new_path_continuing),
     ("TrimHead · 链首只裁尾", t_trim_new_path_chain_head),
     ("TrimHead · 老路径回归", t_trim_old_path_unchanged),
     ("TrimHead · 帧数不足报错", t_trim_insufficient_frames),
-    ("TrimHead · seam=0 与老路径一致", t_trim_seam_zero_equals_old),
+    ("TrimHead · 短窗口裁剪", t_trim_window_short),
     ("Carry · 链首+补齐音频", t_carry_audio_chain_head),
     ("Carry · 续接+补齐音频", t_carry_audio_carrying),
     ("Carry · 缺 audio_vae 报错", t_carry_audio_without_vae),
@@ -624,7 +581,6 @@ ALL = [
     ("帧→tick 换算 · 网格口径 vs 精确口径", t_tick_at_frame_vs_grid),
     ("Save · 音频切点与视频同轴", t_save_audio_cut_tick_exact),
     ("Carry · 承接长度 = 头静音长度", t_carry_audio_head_matches_head_silence),
-    ("Carry · 接缝=0 承接长度不变", t_carry_audio_seam_zero_unchanged),
 ]
 
 if __name__ == "__main__":

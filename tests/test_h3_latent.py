@@ -113,10 +113,10 @@ def t_save_tail_scope_slices():
     (back,) = M.EasyH3LatentLoad().run("tail_only.safetensors", "error")
     bv, ba = M.split_av(back, "tail")
     assert tuple(bv.shape) == (1, 24, 7, 8, 10), f"尾部应为 7 个 token，实际 {bv.shape}"
-    # 音频尾部 = 22 帧 + 最大接缝 16 帧余量 → tick_at_frame(38) = 63 tick
-    assert tuple(ba.shape) == (1, 32, 2, 63), f"音频尾部应为 63，实际 {ba.shape}"
+    # 音频尾部 = 22 帧 → tick_at_frame(22) = 37 tick
+    assert tuple(ba.shape) == (1, 32, 2, 37), f"音频尾部应为 37，实际 {ba.shape}"
     assert torch.equal(bv, v[:, :, -7:]), "留下的不是原 latent 的最后 7 个 token"
-    assert torch.equal(ba, a[..., -63:]), "音频尾部不对"
+    assert torch.equal(ba, a[..., -37:]), "音频尾部不对"
 
     tail_mb = os.path.getsize(os.path.join(_OUT, "tail_only.safetensors")) / 1048576
     M.EasyH3LatentSave().run(lat, "full_seg.safetensors", M.SCOPE_FULL, 22)
@@ -134,7 +134,7 @@ def t_save_wide_then_narrow():
     (wide,) = M.EasyH3LatentLoad().run("wide39.safetensors", "error")
     wv, wa = M.split_av(wide, "wide")
     assert tuple(wv.shape) == (1, 24, 12, 8, 10), f"存 39 应为 12 token，实际 {wv.shape}"
-    assert tuple(wa.shape) == (1, 32, 2, 92), wa.shape  # 39 帧 + 16 帧接缝余量 → tick_at_frame(55) = 92
+    assert tuple(wa.shape) == (1, 32, 2, 65), wa.shape  # 39 帧 → tick_at_frame(39) = 65
     assert torch.equal(wv, v), "存 39 时应完整保留 12 枚 token"
 
     # 取 22：承接侧就是从读回的张量上切最后 video_tokens_for(22) 枚
@@ -149,7 +149,7 @@ def t_save_wide_then_narrow():
     (narrow,) = M.EasyH3LatentLoad().run("narrow22.safetensors", "error")
     nv, na = M.split_av(narrow, "narrow")
     assert torch.equal(nv, wv[:, :, -need:]), "存22 与 存39取22 的视频不一致"
-    assert torch.equal(na, wa[..., -63:]), "存22 与 存39取22 的音频不一致（都带 16 帧接缝余量 → 63 tick）"
+    assert torch.equal(na, wa[..., -37:]), "存22 与 存39取22 的音频不一致（都取尾部 37 tick）"
 
 
 def t_save_tail_too_short_errors():
@@ -189,14 +189,14 @@ def t_read_from_input_first():
 
 def t_gate_off_never_reads_disk():
     cont = M.EasyH3Continue()
-    low, high, enabled, _seam = cont.run(False, "definitely_missing_low.safetensors", "definitely_missing_high.safetensors")
+    low, high, enabled = cont.run(False, "definitely_missing_low.safetensors", "definitely_missing_high.safetensors")
     assert M.is_empty_latent(low) and M.is_empty_latent(high), "关闭时必须是空标记"
     assert enabled is False, "第三个输出应回传开关本身"
     assert low["samples"] is None
 
 
 def t_gate_on_loads_both():
-    low, high, enabled, _seam = M.EasyH3Continue().run(True, "seg1_low.safetensors", "seg1_low.safetensors")
+    low, high, enabled = M.EasyH3Continue().run(True, "seg1_low.safetensors", "seg1_low.safetensors")
     assert not M.is_empty_latent(low) and not M.is_empty_latent(high)
     assert enabled is True
     M.split_av(low, "low")
@@ -215,13 +215,13 @@ def t_gate_both_empty_errors():
 
 def t_gate_single_pass_only():
     """单采工作流：只给一采，二采必须安静地退化成空标记而不是报错。"""
-    p1, p2, enabled, _seam = M.EasyH3Continue().run(True, "seg1_low.safetensors", "")
+    p1, p2, enabled = M.EasyH3Continue().run(True, "seg1_low.safetensors", "")
     assert enabled is True
     assert not M.is_empty_latent(p1), "只填一采时一采必须真读进来"
     assert M.is_empty_latent(p2), "二采没填时必须是空标记（不承接），不能报错"
     M.split_av(p1, "pass1")
 
-    p1, p2, _, _ = M.EasyH3Continue().run(True, "  ", "seg1_low.safetensors")
+    p1, p2, _ = M.EasyH3Continue().run(True, "  ", "seg1_low.safetensors")
     assert M.is_empty_latent(p1), "只填二采时一采必须是空标记"
     assert not M.is_empty_latent(p2)
 
@@ -305,7 +305,7 @@ def _src_latent(t_tokens=12, audio_t=65, h=8, w=10):
 def t_carry_passthrough_when_empty():
     tgt = make_latent(22, 8, 10, 80)
     marker = M.empty_latent("test")
-    (out, _m) = M.EasyH3LatentCarry().run(tgt, marker, 22)
+    (out,) = M.EasyH3LatentCarry().run(tgt, marker, 22)
     assert out is tgt, "空标记时必须原样透传同一个对象"
     assert "noise_mask" not in out, "链首不应加 noise_mask"
 
@@ -315,7 +315,7 @@ def t_carry_overwrites_prefix():
     tgt = make_latent(22, 8, 10, 80)
     tv, _ = tgt["samples"].tensors
     tv = tv.clone()
-    (out, _m) = M.EasyH3LatentCarry().run(tgt, src, 22)
+    (out,) = M.EasyH3LatentCarry().run(tgt, src, 22)
     v, a = out["samples"].tensors
     assert tuple(v.shape) == (1, 24, 22, 8, 10), v.shape
     assert torch.equal(v[:, :, :7], sv[:, :, -7:]), "前 7 枚应是上段尾部 22 帧"
@@ -351,7 +351,7 @@ def t_carry_hard_lock_and_audio_off():
     src, _, _ = _src_latent()
     tgt = make_latent(22, 8, 10, 80)
     ta = tgt["samples"].tensors[1].clone()
-    (out, _m) = M.EasyH3LatentCarry().run(tgt, src, 22, False, "compact", 0)
+    (out,) = M.EasyH3LatentCarry().run(tgt, src, 22, False, "compact", 0)
     v, a = out["samples"].tensors
     vm, am = out["noise_mask"].tensors
     assert torch.all(vm.flatten()[:7] == 0.0), "taper=0 应硬锁整个前缀"
@@ -362,7 +362,7 @@ def t_carry_hard_lock_and_audio_off():
 def t_carry_full_mask_and_math():
     src, _, _ = _src_latent()
     tgt = make_latent(22, 8, 10, 80)
-    (out, _m) = M.EasyH3LatentCarry().run(tgt, src, 22, True, "full", 4)
+    (out,) = M.EasyH3LatentCarry().run(tgt, src, 22, True, "full", 4)
     vm, am = out["noise_mask"].tensors
     assert tuple(vm.shape) == (1, 1, 22, 8, 10), f"full 视频遮罩形状不对：{vm.shape}"
     assert tuple(am.shape) == (1, 1, 2, 80), f"full 音频遮罩形状不对：{am.shape}"
@@ -558,74 +558,11 @@ def t_registry_and_locales():
                 assert name in real, f"{lang}.{k}.inputs 里的 {name} 不存在于 INPUT_TYPES"
 
 
-class _FakeModel:
-    """install_h3_dynamic_mask 的最小 MODEL 桩：记录 clone / 掩码函数 / wrapper。"""
-
-    def __init__(self):
-        self.model_options = {}
-        self.model = self
-        self.cloned = 0
-        self.wrappers = []
-
-    def clone(self):
-        m = _FakeModel()
-        m.model_options = dict(self.model_options)
-        m.cloned = 1
-        return m
-
-    def set_model_denoise_mask_function(self, fn):
-        self.model_options["denoise_mask_function"] = fn
-
-    def add_wrapper_with_key(self, mp, key, fn):
-        self.wrappers.append((key, fn))
-
-    def _denoise_mask_values(self, mask, shapes):
-        return {}
-
-
-def t_dynamic_mask_weights():
-    """动态掩码：每步按 release=下一个sigma/当前sigma 重写前缀权重（远端自由、贴缝锁死）。"""
-    import comfy.utils as cu
-
-    shapes = [(1, 24, 22, 8, 10), (1, 32, 2, 80)]
-    packed, _ = cu.pack_latents([torch.ones(1, 24, 22, 8, 10), torch.ones(1, 32, 2, 80)])
-    state = M.H3DynamicMaskState(None, shapes, 7, [1.0, 0.9, 0.5, 0.0])
-    out = state.update(torch.tensor([1.0]), packed.clone())
-    v, a = cu.unpack_latents(out, shapes)
-    want = torch.linspace(0.9, 0.0, 7).view(1, 1, 7, 1, 1).expand(1, 24, 7, 8, 10)
-    assert torch.allclose(v[:, :, :7], want), f"前缀权重应为 linspace(release→0)：{v[0, 0, :7, 0, 0]}"
-    assert torch.all(v[:, :, 7:] == 1.0), "前缀之外不该被改"
-    assert torch.all(a == 1.0), "音频掩码不动（沿用 Carry 写入的整段锁死）"
-    assert abs(state.release - 0.9) < 1e-6
-
-    # 最后一步 sigma→0：release=0 → 整段前缀锁死
-    out2 = state.update(torch.tensor([0.0]), packed.clone())
-    v2, _ = cu.unpack_latents(out2, shapes)
-    assert torch.all(v2[:, :, :7] == 0.0), "sigma=0 时 release=0，前缀应全锁死"
-
-
-def t_carry_dynamic_mask_install():
-    """接了 model+sigmas 才启用动态掩码；只接一半/不接时原样退回（老行为）。"""
-    src, _, _ = _src_latent()
-    tgt = make_latent(22, 8, 10, 80)
-    fm = _FakeModel()
-    sig = torch.tensor([1.0, 0.9, 0.5, 0.0])
-    out, m = M.EasyH3LatentCarry().run(tgt, src, 22, True, "compact", 0, 8, None, None, fm, sig)
-    assert m is not fm and m.cloned == 1, "应返回 clone 后的 MODEL"
-    assert callable(m.model_options.get("denoise_mask_function")), "应装上动态掩码回调"
-    assert m.wrappers and m.wrappers[0][0] == "easy_h3_dynamic_mask", m.wrappers
-
-    _o2, m2 = M.EasyH3LatentCarry().run(tgt, src, 22, True, "compact", 0, 8, None, None, None, None)
-    assert m2 is None
-    _o3, m3 = M.EasyH3LatentCarry().run(tgt, src, 22, True, "compact", 0, 8, None, None, fm, None)
-    assert m3 is fm, "只接一半时退回未 patch 的 model"
-
-
 def t_save_embedded_drift():
     """LatentSave 内嵌漂移校正：链首立锚点、后续段只拉回新 token、strength=0 原样透传。"""
     first = make_latent(39, 8, 10, 80)
-    res = M.EasyH3LatentSave().run(first, "drift_seg1.safetensors", M.SCOPE_TAIL, 39, 0.5, 3,
-                                   None, 0, None, graph_with_carry(39))
+    res = M.EasyH3LatentSave().run(first, "drift_seg1.safetensors", M.SCOPE_TAIL, 39,
+                                   drift_strength=0.5, drift_ramp_tokens=3, prompt=graph_with_carry(39))
     out, _ = res["result"]
     anchor = out.get("_easy_anchor")
     assert anchor is not None and anchor[0].numel() == 24, "链首应建立锚点"
@@ -633,9 +570,9 @@ def t_save_embedded_drift():
     second = make_latent(39, 8, 10, 80)
     second["samples"].tensors[0] += 3.0
     carried = second["samples"].tensors[0][:, :, :12].clone()
-    res2 = M.EasyH3LatentSave().run(second, "drift_seg2.safetensors", M.SCOPE_TAIL, 39, 0.5, 3,
-                                    None, 0, {"samples": None, "_easy_anchor": anchor},
-                                    graph_with_carry(39))
+    res2 = M.EasyH3LatentSave().run(second, "drift_seg2.safetensors", M.SCOPE_TAIL, 39,
+                                    anchor_latent={"samples": None, "_easy_anchor": anchor},
+                                    drift_strength=0.5, drift_ramp_tokens=3, prompt=graph_with_carry(39))
     out2, _ = res2["result"]
     v2 = out2["samples"].tensors[0]
     assert torch.equal(v2[:, :, :12], carried), "承接的 12 枚必须逐位不变"
@@ -646,8 +583,8 @@ def t_save_embedded_drift():
     assert res3["result"][0] is second, "strength=0（默认）必须原样透传同一对象"
 
     # 上游已挂漂移校正节点（latent 带锚点）→ 跳过，不重复校正
-    res4 = M.EasyH3LatentSave().run(out2, "drift_seg4.safetensors", M.SCOPE_TAIL, 39, 0.5, 3,
-                                    None, 0, None, graph_with_carry(39))
+    res4 = M.EasyH3LatentSave().run(out2, "drift_seg4.safetensors", M.SCOPE_TAIL, 39,
+                                    drift_strength=0.5, drift_ramp_tokens=3, prompt=graph_with_carry(39))
     assert res4["result"][0] is out2, "带锚点的 latent 不该被再次校正"
 
 
@@ -678,8 +615,6 @@ def main():
         t_carry_audio_feather_math,
         t_carry_full_mask_and_math,
         t_carry_errors,
-        t_dynamic_mask_weights,
-        t_carry_dynamic_mask_install,
         t_save_embedded_drift,
         t_drift_off_passthrough,
         t_drift_establishes_then_corrects,

@@ -5,20 +5,18 @@ EmptyAudio → Concat → 尾部静音 → Concat，一堆节点只为了「视�
 自研节点直接「听」音频，现场测时长、自己算，工作流只留一根线：
 
     切片音频 ──→ EasyH3SegmentAudioPad ──→ duration/frames ──→ 视频长度输入
-                  （是否续接 / 接缝重叠，通过 hidden PROMPT 读图里的
-                   EasyH3Continue.enabled、EasyH3LatentCarry.frames 与
-                   prev_seam_skip 输入，不必再拉 BOOLEAN 连线）
+                  （是否续接 / 承接帧数，通过 hidden PROMPT 读图里的
+                   EasyH3Continue.enabled 与 EasyH3LatentCarry.frames，
+                   不必再拉 BOOLEAN 连线）
     切片音频 ──→ EasyH3SegmentAudioPad ──→ duration/frames + 补齐后的驱动音频 audio
 
 **段长对齐规则**（为什么不是简单的「向上对齐 17k+5」）：
 
-    需要的总帧数 = 承接帧 + 上段接缝重叠帧 + 音频窗口帧
+    需要的总帧数 = 承接帧 + 音频窗口帧
 
-上段存档被 `EasyH3LatentSave` 裁到「承接帧 + 窗口帧」结束时刻**向下**的最近 token
-边界，落下的差值（0~16 帧）记在存档元数据 `seam_skip_frames`，经 `EasyH3Continue`
-的 `prev_seam_skip` 输出传到本段。本段出片要精确跳过这些帧（上段成片已经播过），
-所以采样总长必须把它们算进去，否则窗口尾部的帧会被截掉。链首（无续接）两项都是
-0，总长就是窗口帧向上对齐——与旧工作流 `max(5, round(秒×24))` 再对齐的行为一致。
+链首无承接，总长就是窗口帧向上对齐——与旧工作流 `max(5, round(秒×24))` 再对齐一致。
+段时长由绘影吸附到 token 相位边界（链首 W%17==5、续接 W%17==0），存档切点 = 内容止点
+（无接缝重叠帧），出片时裁掉承接帧即可。
 
 **音频补齐规则**（与旧数学链逐式一致）：
 
@@ -86,8 +84,7 @@ class EasyH3SegmentAudioPad:
     条件节点（MiniMaxH3ReferenceToVideo 的 ref_audios）与 `EasyH3LatentCarry.pad_audio`。
 
     是否续接 / 承接帧数通过 hidden PROMPT 读图里的 `EasyH3Continue` / `EasyH3LatentCarry`
-    （与裁头节点同一来源），`prev_seam_skip` 接 `EasyH3Continue` 的同名输出——这三项
-    一起决定「承接帧 + 接缝重叠 + 窗口帧」的总需求，再向上对齐 17k+5。
+    （与裁头节点同一来源）——这两项一起决定「承接帧 + 窗口帧」的总需求，再向上对齐 17k+5。
     """
 
     @classmethod
@@ -96,11 +93,6 @@ class EasyH3SegmentAudioPad:
             "required": {
                 "audio": ("AUDIO", {"tooltip": "本段驱动音频切片（人声分离后那路）。视频长度 = 音频长度（向上对齐段长网格）"}),
             },
-            "optional": {
-                "prev_seam_skip": ("INT", {"default": 0, "min": 0, "max": 64,
-                                           "tooltip": "上段存档的接缝重叠帧数（接 EasyH3Continue.prev_seam_skip）。"
-                                                      "本段出片要跳过它们，采样总长必须把它们算进去"}),
-            },
             "hidden": {"prompt": "PROMPT"},
         }
 
@@ -108,8 +100,8 @@ class EasyH3SegmentAudioPad:
     RETURN_NAMES = ("duration", "frames", "pad_audio")
     FUNCTION = "run"
     CATEGORY = CATEGORY
-    DESCRIPTION = ("按切片音频计算本段提交时长/帧数（向上对齐 17k+5，自动计入续接承接帧与上段接缝重叠帧），"
-                   "并输出补齐头尾静音后的驱动音频。视频长度由音频决定，工作流不再需要补齐节点。")
+    DESCRIPTION = ("按切片音频计算本段提交时长/帧数（向上对齐 17k+5，自动计入续接承接帧），"
+                   "并输出补齐头部静音的驱动音频。视频长度由音频决定，工作流不再需要补齐节点。")
 
     @staticmethod
     def _pad_drive_audio(torch, audio, head_ticks):
@@ -136,28 +128,25 @@ class EasyH3SegmentAudioPad:
         out["waveform"] = out_wave
         return out, head_n, 0, sr
 
-    def run(self, audio, prev_seam_skip=0, prompt=None):
+    def run(self, audio, prompt=None):
         try:
             import torch  # type: ignore
         except Exception as exc:  # pragma: no cover
             raise RuntimeError(f"[easy-ui] 本节点需要 torch（ComfyUI 自带）：{exc}") from exc
 
         window_frames, slice_sec = measure_window_frames(audio)
-        seam = max(0, int(prev_seam_skip or 0))
 
         continuing = resolve_continuing(prompt, default=False)
         carry = resolve_carry_frames(prompt, DEFAULT_CARRY_FRAMES) if continuing else 0
 
-        need = int(carry) + seam + int(window_frames)
+        need = int(carry) + int(window_frames)
         total = align_up_segment_frames(need)
         duration = total / float(FPS)
 
         # 驱动音频补齐：只加头部承接区静音，不做尾补——尾部不足槽长的部分由 Carry 在
         # latent 层补零（对齐老工作流 fit_audio 行为）。
-        # 头静音必须覆盖「承接帧 + 接缝重叠」整段（与 EasyH3TrimHead 的裁头口径一致）：
-        # TrimHead 会裁掉前 carry+seam 帧，头静音若只算 carry，切片开头 seam 对应的
-        # 几十毫秒台词会被裁掉（听感吞字、口型错位）。
-        head_frames = carry + seam
+        # 头静音覆盖承接帧整段（与 EasyH3TrimHead 的裁头口径一致：TrimHead 裁掉前 carry 帧）。
+        head_frames = carry
         # ⚠ 不能用 audio_tokens_for()：它内部会先 align_tail_frames 对齐到 5+17n 网格
         # （25 帧 → 22 → 37 tick），头静音会被拉短。这里必须用 tick_at_frame()：
         # 直接按帧→tick 换算，保证 head_n ≥ TrimHead 的裁剪时长（head_skip/24×sr），
@@ -169,9 +158,9 @@ class EasyH3SegmentAudioPad:
 
         logging.info(
             "[easy-ui] EasyH3SegmentAudioPad：切片 %.3fs → 窗口 %d 帧；续接=%s（承接 %d 帧）"
-            " + 接缝重叠 %d 帧 → 总需求 %d 帧 → 对齐段长 %d 帧（%.4fs）"
+            " → 总需求 %d 帧 → 对齐段长 %d 帧（%.4fs）"
             " ｜ 驱动音频 %.3fs（头静音 %.3fs/%d tick，音频槽 %d tick 不足部分 latent 补零）",
-            slice_sec, window_frames, continuing, carry, seam, need, total, duration,
+            slice_sec, window_frames, continuing, carry, need, total, duration,
             int(padded["waveform"].shape[-1]) / float(sr), head_n / float(sr), head_ticks,
             round(total * 5 / 3),
         )

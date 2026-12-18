@@ -58,6 +58,7 @@ GUIDE_FRAME_BASE = 5
 # 合法段长 5+17k 的 token 数 = 5k+2，恒落在「相位 2」上；存档切点必须同相位（见 seam_cut_for）。
 PHASE_TOKENS_MOD = 5
 PHASE_TAIL_MOD = 2
+PHASE_FRAME_REMAINDER = 5  # 相位边界的帧数余数：F(t) % 17 == 5（t ≡ 2 mod 5）
 
 # ── 承接帧数的统一默认值（唯一来源，别在节点里再写裸 22）──────────────────
 # 四个节点必须同值，否则接缝会错位：
@@ -147,14 +148,13 @@ def audio_tokens_for(frames: int) -> int:
 
 
 def archive_audio_tokens(tail_frames: int) -> int:
-    """存档要留的音频 tick 数 = 尾部帧数 + 接缝重叠余量（最大 16 帧）。
+    """存档要留的音频 tick 数 = 尾部帧数对应的 tick（无余量）。
 
-    下一段音频承接长度 = `tick_at_frame(承接帧 + 接缝重叠帧)`；而接缝重叠
-    `seam_skip` 是存档切点相位对齐（`seam_cut_for`，t % 5 == 2）向下让出的帧数，
-    最多 4 枚 token = 16 帧。余量必须覆盖最大接缝，否则存档音频被 `min()` 截短，
-    接缝处残留静音或音频整体错位（旧版只留 4 帧余量，seam=12 时会差 13 tick）。
+    段尾已由绘影吸附到 token 相位边界，存档切点 = 内容止点（seam_skip 机制已移除），
+    下一段承接音频长度 = `tick_at_frame(承接帧)` ≤ `tick_at_frame(tail_frames)`，
+    存档音频按此长度切取即可（39 帧 → 65 tick）。
     """
-    return tick_at_frame(align_tail_frames(tail_frames) + 16)
+    return tick_at_frame(align_tail_frames(tail_frames))
 
 
 def tick_at_frame(frames: int) -> int:
@@ -305,34 +305,27 @@ def tokens_up_to(frames: int) -> int:
     return t
 
 
-def seam_cut_for(content_end: int) -> tuple:
-    """音频窗口结束帧 → 存档切点。返回 `(archive_end, seam_skip_frames)`。
+def archive_end_for(content_end: int) -> int:
+    """内容止点（承接帧 + 音频窗口帧）→ 存档切点帧数。**必须**正好落在 token 相位边界上。
 
-    latent 只能按 token 边界裁，而 `content_end`（承接帧 + 音频窗口帧）通常不在
-    边界上。存档必须**向下**取到最近的边界：向上取会把补帧/超出窗口的内容带进
-    存档，下一段的承接起点就落在补帧区，接缝必然跳变（2026-12-17 V1.2 实测）。
-    落下的差值 `seam_skip` 由 `EasyH3Continue` 透传给下一段，出片时精确跳过——
-    接缝零重复、零缺失。
+    相位边界 = 帧数 % 17 == 5（等价于 `frame_count_of_tokens(t)` 且 `t % 5 == 2`）。
+    H3 的 `FRAME_PER_TOKEN = (1,4,4,4,4)` 按 token 绝对序号取模：只有切在相位边界，
+    存档尾部 12 枚 token 搬进下一段位置 0 起时才与源逐位对齐（39 帧）；切在普通 token
+    边界（如 357）会把 42 帧内容当 39 帧解读 → 接缝跳变（2026-12-18 实测）。
 
-    ⚠ 切点还必须**相位对齐**：`FRAME_PER_TOKEN = (1,4,4,4,4)` 按 token 的绝对序号
-    取模，同一枚 token 落在不同位置覆盖的帧数不同。存档尾部 token 会被搬到下一段
-    的位置 0 起，若切点 t 不是 `2 mod 5`，尾部 12 枚（42 帧内容）会被当成 39 帧
-    解读 —— 时间轴被压缩、相位错位，模型接着生成的第一枚 token 就会跳一下
-    （2026-12-18 实测：切在 t=105 时接缝位移 2~4 px、MAE 5~11；相位对齐后应消失）。
-    承接 token 数恒为 5k+2（7/12/17…），所以要求 `t % 5 == 2`（等价于「尾部
-    token 段的起点落在 5 的整数倍上」），最多向下多让 4 枚 token（≤16 帧）。
+    段时长由绘影吸附到相位边界（链首 W % 17 == 5，续接 W % 17 == 0），这里只做校验：
+    不在相位边界直接报错，避免静默产出错位存档（旧的 seam_skip 向下让帧机制已删除）。
     """
     end_frame = int(content_end)
-    t = tokens_up_to(end_frame)
-    while t >= 2 and t % PHASE_TOKENS_MOD != PHASE_TAIL_MOD:
-        t -= 1
-    if t < 2:
+    if end_frame < 5:
+        raise ValueError(f"[easy-ui] 内容止点 {end_frame} 帧太短（至少 5 帧）")
+    if end_frame % GUIDE_FRAME_MOD != PHASE_FRAME_REMAINDER:
         raise ValueError(
-            f"[easy-ui] 音频窗口结束帧 {end_frame} 太短，凑不出合法的存档切点"
-            "（至少要覆盖 2 枚 token / 5 帧，且切点需相位对齐）。请检查音频切片时长。"
+            f"[easy-ui] 内容止点 {end_frame} 帧不在 H3 token 相位边界上（需 帧数 % 17 == 5，"
+            "即 5+17k 且 token 数 ≡2 mod 5，如 345 / 362 / 379 …）。请把段时长吸附到相位边界："
+            "链首段 W % 17 == 5（15s→345 帧=14.375s），续接段 W % 17 == 0（15s→357 帧=14.875s）。"
         )
-    archive_end = frame_count_of_tokens(t)
-    return archive_end, end_frame - archive_end
+    return end_frame
 
 
 # 视频前缀末端 taper 到 0 的默认 token 数（0 = 整个前缀硬锁）
@@ -552,25 +545,20 @@ class EasyH3LatentSave:
                 "tail_frames": ("INT", {"default": DEFAULT_SAVE_TAIL_FRAMES, "min": 5, "max": 4096, "step": 1,
                                         "tooltip": "存多少帧的尾部，建议 39（17k+5）。存的可以比取用的宽："
                                                    "取用时按承接帧数从尾部切，22/39 都能从一份 39 存档里取"}),
+            },
+            "optional": {
+                "original_audio": ("AUDIO", {"tooltip": "接本段驱动音频切片（如人声分离后的切片）。接上后存档不再从"
+                                                      "latent 末端取，而是裁到「承接帧 + 音频窗口」结束帧——把补齐的"
+                                                      "尾部静音帧排除在存档外，下一段承接的起点就不会落进补帧区。"
+                                                      "内容止点必须落在 token 相位边界（帧数%17==5），否则报错。不接 = 老行为"}),
+                "anchor_latent": ("LATENT", {"tooltip": "可选：接「上段衔接控制」的 pass1_latent（用来读回上段存档里的漂移锚点）。"
+                                                          "链首接空标记/不接 → 以本段分布建立锚点"}),
                 "drift_strength": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.05,
                                              "tooltip": "闭环漂移校正强度（内嵌，采样后、裁档前做）：0=关闭（默认，兼容老图）；"
                                                         "0.25~0.5 推荐（官方口径 0.35）。只校正新生成的 token，承接的前缀逐位不动。"
                                                         "上游已挂「漂移校正」节点（latent 带锚点）时本项自动跳过，不会重复校正"}),
                 "drift_ramp_tokens": ("INT", {"default": DEFAULT_DRIFT_RAMP, "min": 0, "max": 64,
                                               "tooltip": "接缝之后几枚 token 渐变到全强度（单位 token，不是帧）"}),
-            },
-            "optional": {
-                "original_audio": ("AUDIO", {"tooltip": "接本段驱动音频切片（如人声分离后的切片）。接上后存档不再从"
-                                                      "latent 末端取，而是裁到「承接帧 + 音频窗口」结束时刻的最近"
-                                                      "token 边界——把补齐的尾部静音帧排除在存档外，下一段承接的"
-                                                      "起点就不会落进补帧区；落下的差值写进元数据 seam_skip_frames，"
-                                                      "由下一段 EasyH3Continue 透传、出片时精确跳过。不接 = 老行为"}),
-                "prev_seam_skip": ("INT", {"default": 0, "min": 0, "max": 64,
-                                           "tooltip": "上段存档的接缝重叠帧（接 EasyH3Continue 的 prev_seam_skip 输出）。"
-                                                      "内容止点必须含接缝：出片窗口终点 = 承接 + 接缝 + 窗口，"
-                                                      "少算接缝会让下一段出片起点落在上一段出片范围内，造成几帧重复（卡顿）"}),
-                "anchor_latent": ("LATENT", {"tooltip": "可选：接「上段衔接控制」的 pass1_latent（用来读回上段存档里的漂移锚点）。"
-                                                          "链首接空标记/不接 → 以本段分布建立锚点"}),
             },
             "hidden": {"prompt": "PROMPT"},
         }
@@ -590,8 +578,8 @@ class EasyH3LatentSave:
         return float("NaN")
 
     def run(self, latent, file, scope=SCOPE_TAIL, tail_frames=DEFAULT_SAVE_TAIL_FRAMES,  # noqa: A002 - 字段名由协议固定
-            drift_strength=0.0, drift_ramp_tokens=DEFAULT_DRIFT_RAMP,
-            original_audio=None, prev_seam_skip=0, anchor_latent=None, prompt=None):
+            original_audio=None, anchor_latent=None,
+            drift_strength=0.0, drift_ramp_tokens=DEFAULT_DRIFT_RAMP, prompt=None):
         try:
             import safetensors.torch as st
         except Exception as exc:  # pragma: no cover
@@ -646,10 +634,8 @@ class EasyH3LatentSave:
             window_frames = max(1, round(slice_sec * 24.0))
             continuing = resolve_continuing(prompt, default=False)
             carry = resolve_carry_frames(prompt, DEFAULT_CARRY_FRAMES) if continuing else 0
-            # 内容止点必须与 EasyH3TrimHead 的出片终点同口径：承接 + 接缝重叠 + 窗口。
-            # 少算 seam 会让存档止点偏早、下一段出片起点落进本段出片范围（几帧重复 → 卡顿）。
-            seam = max(0, int(prev_seam_skip or 0))
-            content_end = int(carry) + seam + window_frames
+            # 内容止点 = 承接 + 窗口（与 EasyH3TrimHead 的出片终点同口径），必须落在相位边界。
+            content_end = int(carry) + window_frames
             total_frames = frame_count_of_tokens(int(video.shape[2]))
             if content_end > total_frames:
                 raise ValueError(
@@ -658,12 +644,8 @@ class EasyH3LatentSave:
                     "请把段长对齐节点（EasyH3SegmentAudioPad）接回视频长度输入，"
                     "或加长本段时长。"
                 )
-            archive_end, seam_skip = seam_cut_for(content_end)
+            archive_end = archive_end_for(content_end)
             video_token_end = tokens_up_to(archive_end)
-            # 音频切点必须覆盖到**内容止点**（content_end），不能跟视频一起切在 archive_end：
-            # 下一段的音频承接区 = raw 帧 [0, 承接帧+接缝重叠) = 内容帧 [archive_end-承接帧, content_end)，
-            # 尾部这 `seam_skip` 帧的音频不在视频 token 里、但必须在音频里，否则承接时会被
-            # 截成更早的一段（音频整体错位 0.5 s、接缝落成静音）。tick_at_frame 不做 17k+5 网格对齐。
             audio_tick_end = tick_at_frame(content_end)
             if video_token_end < video_tokens_for(tail_frames):
                 raise ValueError(
@@ -673,13 +655,13 @@ class EasyH3LatentSave:
             if audio_tick_end < archive_audio_tokens(tail_frames):
                 raise ValueError(
                     f"[easy-ui] 存档切点 {archive_end} 帧对应的音频 tick（{audio_tick_end}）"
-                    f"不足以提供尾部 {tail_frames} 帧 + 接缝余量（{archive_audio_tokens(tail_frames)} tick）。"
+                    f"不足以提供尾部 {tail_frames} 帧（{archive_audio_tokens(tail_frames)} tick）。"
                     "请调小「尾部帧数」。"
                 )
             cut = (video_token_end, audio_tick_end)
             seam_note = (
-                f" ｜ 音频窗口 {window_frames} 帧（{slice_sec:.3f}s）+ 承接 {carry} + 接缝重叠 {seam}"
-                f" → 内容止于 {content_end} 帧，存档裁到 {archive_end} 帧（seam_skip={seam_skip}）"
+                f" ｜ 音频窗口 {window_frames} 帧（{slice_sec:.3f}s）+ 承接 {carry}"
+                f" → 内容止于 {content_end} 帧（相位边界 ✓），存档裁到 {archive_end} 帧"
             )
             logging.info("[easy-ui] EasyH3LatentSave：%s", seam_note)
 
@@ -723,17 +705,10 @@ class EasyH3LatentSave:
             "video_shape": shape_str(video),
             "audio_shape": shape_str(audio),
             "video_tokens": str(int(video.shape[2])),
-            "src_video_shape": src_video_shape,
-            "src_audio_shape": src_audio_shape,
-            "pixel_h": str(int(video.shape[3]) * LATENT_TO_PIXELS),
-            "pixel_w": str(int(video.shape[4]) * LATENT_TO_PIXELS),
         }
         if cut is not None:
-            # 接缝簿记：下一段 EasyH3Continue 读 prev_seam_skip 用（老存档没有这几项 → 按 0）
             metadata["window_frames"] = str(window_frames)
             metadata["content_end_frames"] = str(content_end)
-            metadata["archive_end_frames"] = str(archive_end)
-            metadata["seam_skip_frames"] = str(seam_skip)
         blobs = {
             TENSOR_VIDEO: video.detach().to("cpu").contiguous(),
             TENSOR_AUDIO: audio.detach().to("cpu").contiguous(),
@@ -756,13 +731,11 @@ class EasyH3LatentSave:
         )
         size_mb = os.path.getsize(full) / 1048576
         logging.info(
-            "[easy-ui] EasyH3LatentSave 已落盘 %s ｜ %s ｜ video=%s audio=%s ｜ %sx%s ｜ %.2f MB%s",
+            "[easy-ui] EasyH3LatentSave 已落盘 %s ｜ %s ｜ video=%s audio=%s ｜ %.2f MB%s",
             full,
             scope_label,
             metadata["video_shape"],
             metadata["audio_shape"],
-            metadata["pixel_w"],
-            metadata["pixel_h"],
             size_mb,
             anchor_note,
         )
@@ -893,11 +866,6 @@ def load_latent_checked(file: str, on_missing: str, node: str):
     out = {"samples": NestedTensor([video, audio])}
     if anchor is not None:
         out["_easy_anchor"] = anchor
-    # 把「上段存档的接缝重叠帧数」随 latent 带下去：下游 EasyH3LatentCarry 要用它
-    # 把音频承接长度对齐到本段头静音长度（消除接缝处的静音空洞）。
-    # 这个值本来就在存档元数据里（EasyH3Continue 读的是同一个），这里顺路带一份，
-    # 免得承接节点再读一次盘。
-    out["_easy_seam_skip"] = seam_skip_of(meta)
     return out
 
 
@@ -922,14 +890,6 @@ def read_latent_metadata(file: str) -> dict:
         return {}
 
 
-def seam_skip_of(meta: dict) -> int:
-    """从存档元数据取 seam_skip_frames（本段内容止点与存档切点的差，0 = 无簿记/老档）。"""
-    try:
-        return max(0, int(float((meta or {}).get("seam_skip_frames") or 0)))
-    except (TypeError, ValueError):
-        return 0
-
-
 class EasyH3Continue:
     """上段衔接控制：一条布尔 + 两个文件名 → 两路 LATENT。
 
@@ -938,12 +898,6 @@ class EasyH3Continue:
     | `pass1_latent` | 一采（低清 / pass 1）的 `EasyH3LatentCarry.pre_seg_latent` |
     | `pass2_latent` | 二采（高清 / pass 2）的 `EasyH3LatentCarry.pre_seg_latent` |
     | `enabled` | `EasyH3TrimHead`（裁头自动跟随开关） |
-    | `prev_seam_skip` | `EasyH3TrimHead` / `EasyH3SegmentAudioPad`：上段存档的接缝重叠帧数 |
-
-    `prev_seam_skip`：上段 `EasyH3LatentSave` 接了 `original_audio` 时，存档从「承接帧+音频
-    窗口」结束时刻**向下**取 token 边界，落下的差值记在存档元数据 `seam_skip_frames`。
-    下一段出片要精确跳过这些帧（上一段成片已经播过它们）；段长计算也要把它们算进
-    总长（`承接帧 + seam_skip + 窗口帧`）。老存档没有这项元数据 → 0，行为退化为老版。
 
     三参数的意义：
 
@@ -973,12 +927,12 @@ class EasyH3Continue:
             },
         }
 
-    RETURN_TYPES = ("LATENT", "LATENT", "BOOLEAN", "INT")
-    RETURN_NAMES = ("pass1_latent", "pass2_latent", "enabled", "prev_seam_skip")
+    RETURN_TYPES = ("LATENT", "LATENT", "BOOLEAN")
+    RETURN_NAMES = ("pass1_latent", "pass2_latent", "enabled")
     FUNCTION = "run"
     CATEGORY = CATEGORY
     DESCRIPTION = ("是否续接上段：关=链首普通生成（不读盘）；开=按文件名读一采/二采（pass 1 / pass 2）尾部 latent，"
-                   "只填一路也允许（单采工作流填一采即可）。同时透出上段存档的接缝重叠帧数（prev_seam_skip）。")
+                   "只填一路也允许（单采工作流填一采即可）。")
 
     @classmethod
     def IS_CHANGED(cls, **kwargs):
@@ -988,7 +942,7 @@ class EasyH3Continue:
         if not enabled:
             reason = "是否续接 = 关（本段作为链首，不读上段 latent）"
             logging.info("[easy-ui] EasyH3Continue：%s", reason)
-            return (empty_latent(reason), empty_latent(reason), False, 0)
+            return (empty_latent(reason), empty_latent(reason), False)
 
         name1 = (pass1_file or "").strip()
         name2 = (pass2_file or "").strip()
@@ -1011,24 +965,13 @@ class EasyH3Continue:
             pass2 = empty_latent("未填二采（pass2_file）—— 二采分支不做物理承接（单采工作流）")
             logging.info("[easy-ui] EasyH3Continue：%s", pass2["_easy_reason"])
 
-        # 接缝重叠帧数：优先读二采档（最终出片承接的是它），单采读一采档；老档无簿记 → 0
-        meta_file = name2 or name1
-        seam = seam_skip_of(read_latent_metadata(meta_file))
-        if seam > 0:
-            logging.info(
-                "[easy-ui] EasyH3Continue：上段存档接缝重叠 %d 帧（%s 的 seam_skip_frames），"
-                "下一段出片起点将跳过这些帧", seam, meta_file,
-            )
-        else:
-            logging.info("[easy-ui] EasyH3Continue：上段存档无接缝簿记（%s），prev_seam_skip=0", meta_file)
-
         logging.info(
             "[easy-ui] EasyH3Continue：续接读盘完成（pass1=%s, pass2=%s）",
             name1 or "空（不承接）",
             name2 or "空（不承接）",
         )
         # 第三个口把开关本身传下去，让裁头节点自动跟随，不必用户记住同时改两处
-        return (pass1, pass2, True, seam)
+        return (pass1, pass2, True)
 
 
 # ============================================================
@@ -1050,9 +993,8 @@ class EasyH3TrimHead:
     为什么要裁尾（可选 `original_audio`）：段长按 17k+5 帧网格对齐，采样长度总比音频
     窗口多出几个补帧。把 `original_audio`（本段驱动音频切片）接上后，本节点输出精确
     「音频窗口帧数」的画面——成片长度恒等于窗口，不再需要工作流里额外的裁剪节点。
-    头部跳过量 = 承接帧 + 上段接缝重叠帧（`prev_seam_skip`，由 EasyH3Continue 透出）：
-    上段存档向下取 token 边界时落下的那几帧，上段成片已经播过，这里一并跳过——
-    接缝零重复、零缺失，任意段长都成立。
+    头部跳过量 = 承接帧（`EasyH3LatentCarry.frames`，从图里自动读取）：本段开头这段
+    是被上段 latent 物理锁定的重叠区，上段成片已经播过，裁掉后接缝零重复、零缺失。
 
     不接 `original_audio` 时退化为老行为（只裁头）。
     """
@@ -1070,10 +1012,6 @@ class EasyH3TrimHead:
             "optional": {
                 "original_audio": ("AUDIO", {"tooltip": "接本段驱动音频切片。接上后按窗口帧数裁尾："
                                                       "输出 = 音频窗口帧数画面，成片长度恒等于窗口"}),
-                "prev_seam_skip": ("INT", {"default": 0, "min": 0, "max": 64,
-                                           "tooltip": "上段存档的接缝重叠帧数（接 EasyH3Continue.prev_seam_skip）。"
-                                                      "续接时在承接帧之外再多跳过这些帧，消除 token 边界取整"
-                                                      "带来的重复帧"}),
             },
             "hidden": {"prompt": "PROMPT"},
         }
@@ -1095,12 +1033,11 @@ class EasyH3TrimHead:
             return None
         return max(1, round(int(wf.shape[-1]) / float(sr) * 24.0))
 
-    def run(self, images, audio, enabled=False, fps=24, original_audio=None,
-            prev_seam_skip=0, prompt=None):
+    def run(self, images, audio, enabled=False, fps=24, original_audio=None, prompt=None):
         total = int(images.shape[0])
         win = self._window_frames_of(original_audio)
 
-        # ── 头部跳过量：承接帧 + 上段接缝重叠帧（只在续接时生效，链首一律 0）──
+        # ── 头部跳过量：承接帧（只在续接时生效，链首一律 0）──
         head_skip = 0
         if enabled:
             n = resolve_carry_frames(prompt, 0)
@@ -1110,12 +1047,8 @@ class EasyH3TrimHead:
                     "若本段确实续接了，请检查承接节点是否被 bypass。"
                 )
             else:
-                seam = max(0, int(prev_seam_skip or 0))
-                head_skip = n + seam
-                logging.info(
-                    "[easy-ui] EasyH3TrimHead：裁头 %d 帧 = 承接 %d + 上段接缝重叠 %d",
-                    head_skip, n, seam,
-                )
+                head_skip = n
+                logging.info("[easy-ui] EasyH3TrimHead：裁头 %d 帧 = 承接 %d", head_skip, n)
 
         if win is None:
             # ── 老路径：只裁头 ──
@@ -1135,7 +1068,7 @@ class EasyH3TrimHead:
         if total < end:
             raise ValueError(
                 f"[easy-ui] EasyH3TrimHead：本段解码出 {total} 帧，但裁头 {head_skip} + 音频窗口 "
-                f"{win} = {end} 帧。段长没有按「承接 + 接缝重叠 + 窗口」对齐——"
+                f"{win} = {end} 帧。段长没有按「承接 + 窗口」对齐——"
                 "请把 EasyH3SegmentAudioPad 的 duration 接回视频长度输入。"
             )
         kept = images[head_skip:end]
@@ -1384,88 +1317,6 @@ def build_prefix_mask(torch, ref, weights, time_dim: int, mask_shape: str):
     return mask
 
 
-# ============================================================
-# 动态掩码（对齐官方 ComfyUI-H3-Latent-Guide-SGUN/dynamic_mask.py）
-# ============================================================
-#
-# 静态 noise_mask 是「整段采样过程一个形状不变」的：taper_steps=0 时前缀全程权重 0
-# （100% 锁死），taper>0 时远端放开、末端锁死，但形状不随去噪步变化。
-#
-# 官方 H3DigitalHuman 的做法是每步重写前缀权重（`H3DynamicMask.update`）：
-#   release = 下一个 sigma / 当前 sigma
-#   weights = linspace(release, 0.0, prefix_steps)
-# 注释原话：「Repaint the disposable prefix more freely away from the locked seam」——
-# 把承接前缀当成**可丢弃的过渡区**：远离接缝的 token 拿 ~release（接近 1，几乎自由
-# 重绘），越靠近接缝权重越低、贴边那枚严格 0（接缝像素级锁死）。模型因此能把上段状态
-# 平滑改写到本段上下文，而不是被一堵冻结的墙顶着整幅重绘（2026-12-18 实测：静态硬锁下
-# 22 帧承接后整帧差 11.19，段内基线仅 2.28~3.86）。
-#
-# 需要 MODEL（装 denoise_mask_function + APPLY_MODEL wrapper）与 SIGMAS（算 release）。
-# 两者由 `EasyH3LatentCarry` 的可选输入传入，不接时完全退回静态掩码（老行为）。
-
-
-class H3DynamicMaskState:
-    """动态掩码状态：采样器每步回调 `update`，模型前向时经 wrapper 注入 token 网格掩码。"""
-
-    def __init__(self, core, shapes, prefix_steps: int, sigmas):
-        self.core = core
-        self.shapes = shapes
-        self.prefix_steps = max(0, int(prefix_steps))
-        self.sigmas = tuple(float(v) for v in sigmas)
-        self.current_mask = None
-        self.release = None
-
-    def update(self, sigma, denoise_mask, extra_options=None):
-        """`denoise_mask_function` 回调：按当前 sigma 重写视频前缀权重。"""
-        import torch  # type: ignore
-        import comfy.utils as cu  # type: ignore
-
-        current = float(sigma.reshape(-1)[0])
-        following = next((v for v in self.sigmas if v < current - max(1e-7, abs(current) * 1e-6)), 0.0)
-        release = min(1.0, max(0.0, following / current)) if current > 0 else 0.0
-        output = denoise_mask.clone()
-        video, _ = cu.unpack_latents(output, self.shapes)
-        # 前缀权重：远端 release → 贴接缝 0.0（与官方同式）
-        weights = torch.linspace(release, 0.0, self.prefix_steps, device=video.device, dtype=video.dtype)
-        video[:, :, :self.prefix_steps] = weights.view(1, 1, -1, 1, 1)
-        self.current_mask = output
-        self.release = release
-        return output
-
-    def apply_model(self, executor, *args, **kwargs):
-        """APPLY_MODEL wrapper：把当前掩码折算成 H3 的 token 网格 denoise_mask。"""
-        if self.current_mask is not None:
-            kwargs.update(self.core._denoise_mask_values(self.current_mask, self.shapes))
-        return executor(*args, **kwargs)
-
-
-def install_h3_dynamic_mask(model, sigmas, shapes, prefix_steps: int):
-    """给 MODEL 装动态掩码，返回 `(patched_model, state)`；能力不足/冲突时抛 ValueError。"""
-    import torch  # type: ignore
-    from comfy.patcher_extension import WrappersMP  # type: ignore
-
-    core = getattr(model, "model", None)
-    if (model is None or not callable(getattr(model, "clone", None))
-            or not callable(getattr(model, "set_model_denoise_mask_function", None))
-            or not callable(getattr(model, "add_wrapper_with_key", None))
-            or not callable(getattr(core, "_denoise_mask_values", None))):
-        raise ValueError(
-            "[easy-ui] 动态掩码需要带原生 H3 音视频掩码支持的 ComfyUI 与 MODEL；"
-            "请更新 ComfyUI，或断开 EasyH3LatentCarry 的 model/sigmas 输入退回静态掩码。"
-        )
-    if model.model_options.get("denoise_mask_function") is not None:
-        raise ValueError(
-            "[easy-ui] MODEL 已安装其他动态掩码（如 Differential Diffusion）；"
-            "请移除它，或断开 EasyH3LatentCarry 的 model/sigmas 输入。"
-        )
-    sig_list = [float(v) for v in torch.as_tensor(sigmas).detach().reshape(-1).cpu().tolist()]
-    patched = model.clone()
-    state = H3DynamicMaskState(patched.model, shapes, prefix_steps, sig_list)
-    patched.set_model_denoise_mask_function(state.update)
-    patched.add_wrapper_with_key(WrappersMP.APPLY_MODEL, "easy_h3_dynamic_mask", state.apply_model)
-    return patched, state
-
-
 class EasyH3LatentCarry:
     """承接：把上段尾部 latent **物理覆写**到本段开头，并用 `noise_mask` 锁住。
 
@@ -1526,15 +1377,11 @@ class EasyH3LatentCarry:
                                                   "+切片原样，不尾补）。接上后本节点编码并整体替换 latent 的音频流，"
                                                   "音频掩码全 0 锁死"}),
                 "audio_vae": ("VAE", {"tooltip": "音频 VAE（接 Get_vae_audio 同一路）。接 pad_audio 时必接"}),
-                "model": ("MODEL", {"tooltip": "可选：接主模型（与 sigmas 成对）。接上后启用动态掩码：每个去噪步按 "
-                                                "release=下一个sigma/当前sigma 重写前缀权重（远端可重绘、贴接缝锁死），"
-                                                "对齐官方 H3DynamicMask。不接 = 静态掩码（老行为）"}),
-                "sigmas": ("SIGMAS", {"tooltip": "可选：接 BasicScheduler 的 sigmas（与 model 成对），用于算 release"}),
             },
         }
 
-    RETURN_TYPES = ("LATENT", "MODEL")
-    RETURN_NAMES = ("latent", "model")
+    RETURN_TYPES = ("LATENT",)
+    RETURN_NAMES = ("latent",)
     FUNCTION = "run"
     CATEGORY = CATEGORY
     DESCRIPTION = "把上段尾部 latent 覆写到本段开头并加 mask（续接）。接上 pad_audio（补齐后的驱动音频）后编码并整体替换音频流（音频掩码全 0 锁死），可替代音频编码/AV 合并/锁音频一整条链。"
@@ -1590,8 +1437,7 @@ class EasyH3LatentCarry:
 
     def run(self, latent, pre_seg_latent, frames, carry_audio=True,
             mask_shape="compact", taper_steps=DEFAULT_TAPER_STEPS,
-            audio_feather=DEFAULT_AUDIO_FEATHER, pad_audio=None, audio_vae=None,
-            model=None, sigmas=None):
+            audio_feather=DEFAULT_AUDIO_FEATHER, pad_audio=None, audio_vae=None):
         carrying = not is_empty_latent(pre_seg_latent)
         if pad_audio is not None and not self._has_audio(pad_audio):
             logging.warning("[easy-ui] EasyH3LatentCarry：pad_audio 输入为空标记，忽略（本段不装配驱动音频）")
@@ -1606,7 +1452,7 @@ class EasyH3LatentCarry:
         if not carrying and ref_audio is None:
             reason = pre_seg_latent.get("_easy_reason", "无上游 latent")
             logging.info("[easy-ui] EasyH3LatentCarry：%s —— 本段不做物理承接", reason)
-            return (latent, model)
+            return (latent,)
 
         try:
             import torch  # type: ignore
@@ -1671,20 +1517,10 @@ class EasyH3LatentCarry:
             # ── 补齐音频直通：编码 → 整体替换音频流，掩码全 0 ──
             audio_lat = self._encode_reference_audio(torch, ref_audio, audio_vae, target_audio)
             head_ticks = 0
-            carry_seam = 0
             if carrying and carry_audio:
-                # 承接长度必须与本段的**头静音长度完全相等**：
-                #   头静音由 EasyH3SegmentAudioPad 造，长度 = round((承接帧 + 接缝重叠帧)×5/3) tick；
-                #   承接覆写少了 → 接缝处残留一段静音（接缝重叠 1 帧就是 25 ms、
-                #   2 帧就是 50 ms），模型把这段静音读成「停顿」，画面在接缝处僵住一下；
-                #   承接覆写多了 → 会把切片开头覆盖成上段音频（吞字 + 音画错位）。
-                # 接缝重叠帧数从**上段存档元数据**读（EasyH3Continue 读的是同一个值），
-                # 不需要图里再拉一根线。
-                try:
-                    carry_seam = max(0, int(pre_seg_latent.get("_easy_seam_skip") or 0))
-                except Exception:
-                    carry_seam = 0
-                head_ticks = tick_at_frame(carry_frames + carry_seam)
+                # 承接长度必须与本段的**头静音长度完全相等**（头静音由 EasyH3SegmentAudioPad 造，
+                # 长度 = tick_at_frame(承接帧)）：覆写少了接缝处残留静音、覆写多了会吞掉切片开头。
+                head_ticks = tick_at_frame(carry_frames)
             audio_lat = audio_lat.to(dtype=samples[1].dtype, device=samples[1].device)
             if carrying and carry_audio and head_ticks > 0:
                 need_ticks = head_ticks
@@ -1694,9 +1530,9 @@ class EasyH3LatentCarry:
                 if head_ticks < need_ticks:
                     logging.warning(
                         "[easy-ui] EasyH3LatentCarry：上段存档音频只有 %d tick，不足承接所需的 %d tick"
-                        "（承接 %d 帧 + 接缝重叠 %d 帧）——接缝处会残留 %d tick（%d ms）静音。"
-                        "请用新版重新生成上段（存档已加 4 帧音频余量）。",
-                        int(src_audio.shape[-1]), need_ticks, carry_frames, carry_seam,
+                        "（承接 %d 帧）——接缝处会残留 %d tick（%d ms）静音。"
+                        "请把上段「保存尾部帧数」调到 ≥ 承接帧数后重新生成上段。",
+                        int(src_audio.shape[-1]), need_ticks, carry_frames,
                         need_ticks - head_ticks, (need_ticks - head_ticks) * 25,
                     )
                 audio_lat[..., :head_ticks] = src_audio[:1, ..., -head_ticks:].to(
@@ -1714,11 +1550,10 @@ class EasyH3LatentCarry:
             masks.append(audio_mask)
             logging.info(
                 "[easy-ui] EasyH3LatentCarry：补齐音频已装配并整段锁死（音频 %d tick，头部承接 %s"
-                "＝承接 %d 帧 + 接缝重叠 %d 帧，与头静音长度一致）",
+                "＝承接 %d 帧，与头静音长度一致）",
                 int(samples[1].shape[-1]),
                 f"{head_ticks} tick" if carrying and carry_audio else "不接",
                 carry_frames,
-                carry_seam,
             )
         else:
             # ── 老路径：音频覆写开头（时间轴按 40 tick/s 换算）──
@@ -1754,25 +1589,9 @@ class EasyH3LatentCarry:
                 tokens, span, carry_frames, int(src_video.shape[2]),
             )
 
-        # ── 动态掩码（可选）：接了 model + sigmas 才启用 ──
-        model_out = model
-        dynamic_note = "关（静态掩码）"
-        if model is not None or sigmas is not None:
-            if model is None or sigmas is None:
-                logging.warning(
-                    "[easy-ui] EasyH3LatentCarry：model / sigmas 必须成对接线（当前 %s），动态掩码不启用",
-                    f"model={'有' if model is not None else '无'} sigmas={'有' if sigmas is not None else '无'}",
-                )
-            elif carrying and tokens > 0:
-                shapes = [tuple(int(x) for x in video.shape), tuple(int(x) for x in samples[1].shape)]
-                model_out, _dm = install_h3_dynamic_mask(model, sigmas, shapes, tokens)
-                dynamic_note = f"开（前缀 {tokens} token：linspace(release→0)，release=下一个sigma/当前sigma）"
-            else:
-                dynamic_note = "关（链首无承接前缀，无需动态掩码）"
-
         logging.info(
             "[easy-ui] EasyH3LatentCarry 物理承接 ｜ 承接帧数=%d → token=%d（实际覆盖 %d 帧）"
-            " ｜ 音频=%s ｜ mask_shape=%s ｜ taper=%s ｜ 前缀权重=%s ｜ 动态掩码=%s ｜ 本段共 %d 帧",
+            " ｜ 音频=%s ｜ mask_shape=%s ｜ taper=%s ｜ 前缀权重=%s ｜ 本段共 %d 帧",
             carry_frames if carrying else 0,
             tokens,
             span,
@@ -1782,10 +1601,9 @@ class EasyH3LatentCarry:
             ("补齐音频路径不适用" if ref_audio is not None else
              ("硬锁（整段只读）" if taper_n == 0 else f"末端 {taper_n} 枚锁死、远端 {tokens - taper_n} 枚放开")),
             [round(w, 4) for w in video_weights],
-            dynamic_note,
             frame_count_of_tokens(int(video.shape[2])),
         )
-        return ({"samples": NestedTensor(samples), "noise_mask": NestedTensor(masks)}, model_out)
+        return ({"samples": NestedTensor(samples), "noise_mask": NestedTensor(masks)},)
 
 
 NODE_CLASS_MAPPINGS = {
