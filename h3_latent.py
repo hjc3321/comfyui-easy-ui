@@ -661,7 +661,7 @@ class EasyH3LatentSave:
             cut = (video_token_end, audio_tick_end)
             seam_note = (
                 f" ｜ 音频窗口 {window_frames} 帧（{slice_sec:.3f}s）+ 承接 {carry}"
-                f" → 内容止于 {content_end} 帧（相位边界 ✓），存档裁到 {archive_end} 帧"
+                f" → 内容止于 {content_end} 帧（相位边界 OK），存档裁到 {archive_end} 帧"
             )
             logging.info("[easy-ui] EasyH3LatentSave：%s", seam_note)
 
